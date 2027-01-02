@@ -164,7 +164,7 @@ const runwayInstructions = (shipping: boolean) =>
     shipping
       ? "- You have full autonomy to build, test, run cross-provider review, merge, deploy or canary reversible flags, verify live, and log receipts."
       : "- You have full autonomy to investigate, plan, build, test and verify. This turn cannot ship, so hand verified work to a turn that can.",
-    "- Review has a soft cap of 2 rounds. If it is converging on 1-2 narrow fixes, it may take 1 agent-chosen extension, to a maximum of 3, with extend_review_round: true and review_extension_reason. Otherwise simplify or redesign.",
+    "- Review has a soft cap of 2 rounds (review_soft_cap = 2). At the soft cap, a reviewer may request an extra round with extend_review_round: true and review_extension_reason; past the soft cap, rounds auto-extend while blocking findings strictly drop up to review_hard_cap = 6 (unless a root_cause_class repeats), then transition to redesign and a constrained reduce turn.",
     "- NEVER pause with needs_human for a routine merge, deploy or canary rubber-stamp.",
     '- DO pause immediately on a genuine mess, a broken invariant or a redesign trigger: t3_factory_turn_end(ending: "needs_human", pause_kind: "mess_report", what_broke, blast_radius, question).',
     '- DO pause with pause_kind: "requested_checkin" whenever the user explicitly asked for a milestone check-in, such as "benchmark X and let me know before building".',
@@ -196,8 +196,8 @@ const reviewInstructions = (b: Binding, claim: Claim) => {
     rereview &&
       "Re-review scope: verify whether the prior finding is fixed and whether the fix introduced any new P0/P1 regression. Do not move goalposts.",
     "End with t3_factory_turn_end using one of these endings:",
-    "- approve: optional reviewed_head_sha, summary and follow_up_notes. Notes stay on the task summary and never spawn extra tasks.",
-    "- repair: Rule of Proof required. Supply finding or a nonempty findings list, each with file, line > 0, repro and fix_plan. Review has a soft cap of 2 rounds. At the cap, if the change is converging on 1-2 narrow fixes, you may choose 1 extension, to a hard ceiling of 3, with extend_review_round: true and review_extension_reason (or extension_reason). Otherwise use redesign.",
+    "- approve: optional reviewed_head_sha, summary, follow_up_notes, and non-blocking finding/findings (disposition: note or block_enablement). Notes stay on the task summary and never spawn extra tasks.",
+    "- repair: Rule of Proof required. Supply finding or a nonempty findings list, each with file, line > 0, repro and fix_plan, plus optional root_cause_class, versus_base (introduced, worsened, preexisting) and disposition (block_merge, block_enablement, note; defaults to block_merge). Review has a soft cap of 2 rounds (review_soft_cap = 2). At the soft cap, you may request an extra round with extend_review_round: true and review_extension_reason (or extension_reason); past the soft cap, rounds auto-extend while blocking findings strictly drop up to review_hard_cap = 6 (unless a root_cause_class repeats). Otherwise, or at the hard cap, Factory transitions to redesign and then a constrained reduce turn.",
     "- redesign: name the structural_smell and provide smell_evidence.",
     "- escalate_human: only for escalation_category founder_policy, irreversible_migration or product_call. Include the question.",
   ]

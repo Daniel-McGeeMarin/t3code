@@ -2225,7 +2225,7 @@ export interface components {
       what_broke?: string;
       mess_summary?: string;
       blast_radius?: string;
-      /** @description On a repair verdict at review_soft_cap, asks for the one extra round instead of a redesign. Never passes review_hard_cap. */
+      /** @description On a repair verdict at review_soft_cap, asks for one extra round instead of a redesign. Later rounds are granted only while each has fewer blocking findings than the last. Never passes review_hard_cap. */
       extend_review_round?: boolean;
       /** @description Required with extend_review_round. */
       extension_reason?: string;
@@ -2657,6 +2657,18 @@ export interface components {
       severity?: "p0" | "p1" | "regression";
       root_cause?: string;
       evidence?: string;
+      /** @description A short stable name for the kind of defect. If a class repeats in the next round, the design is replaced instead of repaired again. */
+      root_cause_class?: string;
+      /**
+       * @description Compared with the target branch.
+       * @enum {unknown}
+       */
+      versus_base?: "introduced" | "worsened" | "preexisting";
+      /**
+       * @description block_merge by default. A repair verdict in which nothing blocks the merge approves the commit and keeps its findings as notes. An approve verdict cannot carry block_merge.
+       * @enum {unknown}
+       */
+      disposition?: "block_merge" | "block_enablement" | "note";
     };
     LegacyReview: {
       repo: components["schemas"]["Text"];
@@ -2861,7 +2873,7 @@ export interface components {
       what_broke?: string;
       mess_summary?: string;
       blast_radius?: string;
-      /** @description On a repair verdict at review_soft_cap, asks for the one extra round instead of a redesign. Never passes review_hard_cap. */
+      /** @description On a repair verdict at review_soft_cap, asks for one extra round instead of a redesign. Later rounds are granted only while each has fewer blocking findings than the last. Never passes review_hard_cap. */
       extend_review_round?: boolean;
       /** @description Required with extend_review_round. */
       extension_reason?: string;

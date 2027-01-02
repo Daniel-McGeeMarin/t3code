@@ -652,6 +652,34 @@ it("requires typed, complete and unambiguous turn endings, tasks and interventio
   expect(ends({ ...repair, extend_review_round: true, extension_reason: "One fix" })).toBe(true);
   expect(ends({ ...repair, review_extension_reason: "One fix" })).toBe(true);
   expect(ends({ ...repair, extension_reason: "One", review_extension_reason: "Two" })).toBe(false);
+  expect(
+    ends({
+      ending: "repair",
+      findings: [
+        {
+          ...finding,
+          root_cause_class: "race_condition",
+          versus_base: "introduced",
+          disposition: "block_merge",
+        },
+        {
+          ...finding,
+          versus_base: "preexisting",
+          disposition: "note",
+        },
+      ],
+    }),
+  ).toBe(true);
+  expect(ends({ ending: "repair", finding: { ...finding, versus_base: "same" } })).toBe(false);
+  expect(ends({ ending: "repair", finding: { ...finding, disposition: "later" } })).toBe(false);
+  expect(ends({ ending: "approve", finding: { ...finding, disposition: "note" } })).toBe(true);
+  expect(
+    ends({ ending: "approve", findings: [{ ...finding, disposition: "block_enablement" }] }),
+  ).toBe(true);
+  expect(ends({ ending: "approve", finding })).toBe(false);
+  expect(ends({ ending: "approve", finding: { ...finding, disposition: "block_merge" } })).toBe(
+    false,
+  );
 
   const creates = Schema.is(AgentTools.TaskCreateInput);
   const task = { title: "Fix", brief: "Fix pickup" };
@@ -881,10 +909,81 @@ it.effect.each([
     role: "review",
     input: {
       ending: "repair" as const,
-      finding: { file: "src/check.ts", line: 3, repro: "Run checks", fix_plan: "Restore guard" },
+      findings: [
+        {
+          file: "src/check.ts",
+          line: 3,
+          repro: "Run checks",
+          fix_plan: "Restore guard",
+          root_cause_class: "missing_guard",
+          versus_base: "introduced" as const,
+          disposition: "block_merge" as const,
+        },
+        {
+          file: "src/check.ts",
+          line: 9,
+          repro: "Check flag",
+          fix_plan: "Gate rollout",
+          versus_base: "worsened" as const,
+          disposition: "block_enablement" as const,
+        },
+      ] as const,
       review_extension_reason: "One narrow fix remains",
     },
-    body: { extend_review_round: true, extension_reason: "One narrow fix remains" },
+    body: {
+      extend_review_round: true,
+      extension_reason: "One narrow fix remains",
+      findings: [
+        {
+          file: "src/check.ts",
+          line: 3,
+          repro: "Run checks",
+          fix_plan: "Restore guard",
+          root_cause_class: "missing_guard",
+          versus_base: "introduced",
+          disposition: "block_merge",
+        },
+        {
+          file: "src/check.ts",
+          line: 9,
+          repro: "Check flag",
+          fix_plan: "Gate rollout",
+          versus_base: "worsened",
+          disposition: "block_enablement",
+        },
+      ],
+    },
+  },
+  {
+    role: "review",
+    input: {
+      ending: "approve" as const,
+      findings: [
+        {
+          file: "src/check.ts",
+          line: 12,
+          repro: "Preexisting cleanup",
+          fix_plan: "Follow up later",
+          root_cause_class: "cleanup",
+          versus_base: "preexisting" as const,
+          disposition: "note" as const,
+        },
+      ] as const,
+    },
+    body: {
+      ending: "approve",
+      findings: [
+        {
+          file: "src/check.ts",
+          line: 12,
+          repro: "Preexisting cleanup",
+          fix_plan: "Follow up later",
+          root_cause_class: "cleanup",
+          versus_base: "preexisting",
+          disposition: "note",
+        },
+      ],
+    },
   },
 ])("sends $input.ending in the terms Factory accepts", ({ role, input, body }) =>
   Effect.gen(function* () {

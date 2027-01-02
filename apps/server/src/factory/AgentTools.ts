@@ -63,6 +63,9 @@ const reviewFinding = Schema.Struct({
   severity: optional(Schema.Literals(["p0", "p1", "regression"])),
   root_cause: optional(text),
   evidence: optional(text),
+  root_cause_class: optional(text),
+  versus_base: optional(Schema.Literals(["introduced", "worsened", "preexisting"])),
+  disposition: optional(Schema.Literals(["block_merge", "block_enablement", "note"])),
 });
 const review = { reviewed_head_sha: optional(text), reason: optional(text) };
 export const TurnEndInput = Schema.Union([
@@ -118,8 +121,18 @@ export const TurnEndInput = Schema.Union([
     ...review,
     summary: optional(text),
     follow_up_notes: optional(strings),
+    finding: optional(reviewFinding),
+    findings: optional(Schema.NonEmptyArray(reviewFinding)),
     evidence: optional(strings),
-  }),
+  }).check(
+    Schema.makeFilter(
+      (input) =>
+        [...(input.finding ? [input.finding] : []), ...(input.findings ?? [])].every(
+          (item) => item.disposition === "note" || item.disposition === "block_enablement",
+        ) ||
+        'Approve cannot carry blocking findings; set disposition to "note" or "block_enablement".',
+    ),
+  ),
   Schema.Struct({
     ending: Schema.Literal("repair"),
     ...review,

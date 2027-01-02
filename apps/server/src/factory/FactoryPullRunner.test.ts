@@ -985,12 +985,17 @@ it.effect("grants the one-approval runway from the claim, and typed pauses to ev
     for (const part of [
       runway,
       "merge, deploy or canary",
+      "review_soft_cap = 2",
+      "review_hard_cap = 6",
       "extend_review_round: true",
+      "constrained reduce turn",
       'pause_kind: "mess_report", what_broke, blast_radius, question',
       'pause_kind: "requested_checkin"',
       "mess_report, requested_checkin, plan_approval, customer_cost, founder_gate, blocked_external",
     ])
       expect(autonomous).toContain(part);
+    expect(autonomous).not.toContain("maximum of 3");
+    expect(autonomous).not.toContain("hard ceiling of 3");
 
     // The claim is what this turn may do now, so it outranks the stored grant and the autonomy.
     const withheld = yield* promptFor({ grant: "none", task: granted });
@@ -1146,11 +1151,17 @@ it.effect("keeps the builder and reviewer in separate chats across repairs and r
       "redesign",
       "escalate_human",
       "soft cap of 2 rounds",
+      "review_soft_cap = 2",
+      "review_hard_cap = 6",
+      "root_cause_class",
+      "versus_base",
+      "disposition",
       "extend_review_round: true and review_extension_reason",
-      "hard ceiling of 3",
+      "constrained reduce turn",
       `[${builder.thread_id}](`,
     ])
       expect(prompt).toContain(part);
+    expect(prompt).not.toContain("hard ceiling of 3");
     expect(prompt).not.toContain("Re-review scope");
     expect(prompt).not.toContain("Use needs_human");
     expect(prompt).not.toContain("Autonomous Runway");
