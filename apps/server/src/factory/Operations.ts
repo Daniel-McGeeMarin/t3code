@@ -273,7 +273,8 @@ export const make = Effect.gen(function* () {
   const INCIDENTS_CACHE_TTL_MS = 15_000;
   const INCIDENTS_SYNTHETIC_TTL_MS = 5_000;
   const INCIDENTS_STALE_GRACE_MS = 60_000;
-  const INCIDENTS_UPSTREAM_TIMEOUT_MS = 1_500;
+  const INCIDENTS_UPSTREAM_TIMEOUT_MS = 6_000;
+  const INCIDENTS_MAINTENANCE_TIMEOUT_MS = 10_000;
   const INCIDENTS_UPSTREAM_BACKOFF_MS = 60_000;
   const DIGEST_CACHE_TTL_MS = 30_000;
   const MAX_INCIDENTS_CACHE_ENTRIES = 16;
@@ -404,7 +405,12 @@ export const make = Effect.gen(function* () {
 
   const fetchIncidents = Effect.fnUntraced(function* (
     key: string,
-    params?: { recentHours?: number; limit?: number },
+    params?: {
+      recentHours?: number;
+      limit?: number;
+      timeoutMs?: number;
+      bypassBackoff?: boolean;
+    },
   ): Effect.fn.Return<UnifiedIncidentFeed, FactoryError> {
     if (!factory)
       return yield* new FactoryError({ status: 404, message: "Factory is unavailable." });
@@ -427,7 +433,8 @@ export const make = Effect.gen(function* () {
           previousEntry.generation === auxCacheGeneration &&
           !previousEntry.synthetic &&
           startedAt < previousEntry.expiresAt + INCIDENTS_STALE_GRACE_MS;
-        const skipUpstream = startedAt < incidentsUpstreamBackoffUntil;
+        const skipUpstream =
+          params?.bypassBackoff !== true && startedAt < incidentsUpstreamBackoffUntil;
         if (skipUpstream && hasFreshComplete) {
           if (incidentsInflight.get(key) === flight) incidentsInflight.delete(key);
           const served = servedIncidents(previousEntry, startedAt);
@@ -442,7 +449,7 @@ export const make = Effect.gen(function* () {
             FactoryProjection.readUnifiedIncidents(factory.client, environmentId, {
               ...(params?.recentHours !== undefined ? { recentHours: params.recentHours } : {}),
               ...(params?.limit !== undefined ? { limit: params.limit } : {}),
-              timeoutMs: INCIDENTS_UPSTREAM_TIMEOUT_MS,
+              timeoutMs: params?.timeoutMs ?? INCIDENTS_UPSTREAM_TIMEOUT_MS,
               skipUpstream,
               allowFallback,
               onUpstreamFailure: () => {
@@ -642,9 +649,12 @@ export const make = Effect.gen(function* () {
       return entry?.generation === auxCacheGeneration && entry.complete && now < entry.expiresAt;
     });
     if (factory && !(yield* liveIncidents))
-      yield* fetchIncidents(DEFAULT_INCIDENTS_KEY, { recentHours: 24, limit: 20 }).pipe(
-        Effect.ignore({ log: true }),
-      );
+      yield* fetchIncidents(DEFAULT_INCIDENTS_KEY, {
+        recentHours: 24,
+        limit: 20,
+        timeoutMs: INCIDENTS_MAINTENANCE_TIMEOUT_MS,
+        bypassBackoff: true,
+      }).pipe(Effect.ignore({ log: true }));
     const incidentsComplete = !factory || (yield* liveIncidents);
     // A server without a pager reports it offline too, so only Factory makes that a gap.
     const pager = board.sources.pager.status;
