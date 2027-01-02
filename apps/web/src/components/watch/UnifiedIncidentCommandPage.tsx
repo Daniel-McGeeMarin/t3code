@@ -7,13 +7,14 @@ import {
   incidentHeaderChatButtons,
 } from "@t3tools/client-runtime/state/factory-board";
 import {
-  findUnifiedIncident,
   formatIncidentClock,
   formatIncidentTimePt,
   incidentStageLabel,
   incidentStatusLabel,
   productionOverviewState,
+  resolveUnifiedIncidentSelection,
   selectUnifiedIncidents,
+  unifiedIncidentLookupId,
   type LocatedUnifiedIncident,
 } from "@t3tools/client-runtime/state/incident-command";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -547,23 +548,28 @@ export function UnifiedIncidentCommandPage({
   const router = useRouter();
   const recent = useAtomValue(recentIncidentFeedsAtom);
   const listed = selectUnifiedIncidents(recent.feeds);
-  const known = findUnifiedIncident(listed, requested) ?? findUnifiedIncident(listed, alias);
-  const lookupId =
-    requested && !known && !recent.loading && recent.feeds.length ? (alias ?? requested) : null;
-  const lookup = useAtomValue(incidentLookupFeedsAtom(lookupId));
-  const resolved = selectUnifiedIncidents(lookup.feeds);
-  const shown =
-    known ??
-    findUnifiedIncident(resolved, lookupId ?? undefined) ??
-    resolved[0] ??
-    (requested ? undefined : listed.find(isActive));
+  const request = { items: listed, requestedId: requested, aliasId: alias };
+  const lookup = useAtomValue(
+    incidentLookupFeedsAtom(
+      !recent.loading && recent.feeds.length ? unifiedIncidentLookupId(request) : null,
+    ),
+  );
+  const {
+    selected: shown,
+    missing,
+    hasUncoveredGap,
+  } = resolveUnifiedIncidentSelection({
+    ...request,
+    lookupItems: selectUnifiedIncidents(lookup.feeds),
+    loading: recent.loading || lookup.loading,
+    uncovered: !recent.feeds.length || recent.unavailable,
+  });
   const feeds = [...recent.feeds, ...lookup.feeds];
   const loading =
     !shown && (requested || !recent.feeds.length ? recent.loading || lookup.loading : false);
 
   // Without a feed, or with one server still missing from it, only the emergency room is complete.
-  if (!loading && !shown && (!recent.feeds.length || recent.unavailable))
-    return <EmergencyRoom focus={alias ?? requested} />;
+  if (!loading && hasUncoveredGap) return <EmergencyRoom focus={alias ?? requested} />;
 
   const items =
     shown && !listed.some(({ incident }) => incident.id === shown.incident.id)
@@ -615,7 +621,7 @@ export function UnifiedIncidentCommandPage({
                 items={listed}
                 feeds={recent.feeds}
                 uncoveredCount={(recent.unavailable ? 1 : 0) + (recent.loading ? 1 : 0)}
-                missing={!!requested}
+                missing={missing}
                 onSelect={onSelect}
               />
             )}

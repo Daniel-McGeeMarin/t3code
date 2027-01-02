@@ -205,7 +205,7 @@ function RowAction({
   );
 }
 
-function ShelfNote({ pane, children }: { pane: Pane; children: ReactNode }) {
+export function ShelfNote({ pane, children }: { pane: Pane; children: ReactNode }) {
   return (
     <Text
       accessibilityRole="text"
@@ -216,7 +216,7 @@ function ShelfNote({ pane, children }: { pane: Pane; children: ReactNode }) {
   );
 }
 
-function ShelfSearch({
+export function ShelfSearch({
   pane,
   label,
   value,
@@ -276,51 +276,122 @@ interface LineupHistoryProps {
   readonly onOpenThread: OpenThread;
 }
 
-/** What has held a lineup slot and left it, with the way back in. */
-export function LineupHistoryList({
-  rows,
+/** The search over a lineup history, and the one re-add that can be in flight at a time. */
+export function useLineupHistory({ rows, onReadd }: Pick<LineupHistoryProps, "rows" | "onReadd">) {
+  // Ranking asks how recent a task is, so it reads the clock when a person types and not each minute.
+  const [search, setSearch] = useState({ text: "", at: 0 });
+  const pending = useRef(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ nodeId: string; message: string } | null>(null);
+  return {
+    text: search.text,
+    setText: (text: string) => setSearch({ text, at: Date.now() }),
+    shown: searchLineupHistory(rows, search.text, search.at),
+    busy,
+    failure,
+    readd: async (row: FocusLineupHistoryRow) => {
+      // A second tap lands before the first one's state has drawn.
+      if (pending.current) return;
+      pending.current = true;
+      setBusy(row.nodeId);
+      setFailure(null);
+      const result = await onReadd(row);
+      pending.current = false;
+      setBusy(null);
+      if (!result.ok) setFailure({ nodeId: row.nodeId, message: result.message });
+    },
+  };
+}
+export type LineupHistoryState = ReturnType<typeof useLineupHistory>;
+
+/** One task that left the lineup, with the way back in. */
+export function LineupHistoryEntry({
+  entry: { row, ranges, hint },
+  history: { busy, failure, readd },
   fallbackEnvironmentId,
-  onReadd,
   canOperate,
   pane,
   onOpenThread,
   onOpenTask,
   spelledOut = false,
   renderReopen,
-}: LineupHistoryProps & {
+}: Omit<LineupHistoryProps, "rows" | "onReadd"> & {
+  entry: LineupHistoryState["shown"][number];
+  history: LineupHistoryState;
   pane: Pane;
-  /** On a page of its own the list can always be searched, and its action is a word. */
+  /** On a page of its own the action is a word. */
   spelledOut?: boolean;
   /** Under a finished task, which only a new turn brings back. */
   renderReopen?: (row: FocusLineupHistoryRow) => ReactNode;
   onOpenTask?: (nodeId: string) => void;
 }) {
   const open = useOpenDestination(onOpenThread, onOpenTask);
-  const [filter, setFilter] = useState("");
-  const pending = useRef(false);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [failure, setFailure] = useState<{ nodeId: string; message: string } | null>(null);
-  const searchable = rows.length > (spelledOut ? 0 : HISTORY_FILTER_THRESHOLD);
-  const shown = searchLineupHistory(rows, searchable ? filter : "", useNowMinuteMs());
-  const readd = async (row: FocusLineupHistoryRow) => {
-    // A second tap lands before the first one's state has drawn.
-    if (pending.current) return;
-    pending.current = true;
-    setBusy(row.nodeId);
-    setFailure(null);
-    const result = await onReadd(row);
-    pending.current = false;
-    setBusy(null);
-    if (!result.ok) setFailure({ nodeId: row.nodeId, message: result.message });
-  };
+  const title = factoryHistoryTitle(row);
+  const disabled = busy !== null || !canOperate(row.factoryEnvironmentId);
+  return (
+    <View>
+      <HistoryRow
+        pane={pane}
+        title={title}
+        ranges={ranges}
+        status={lineupHistoryStatus(row)}
+        at={row.lastActivityAt}
+        hint={hint}
+        failure={failure?.nodeId === row.nodeId ? failure.message : undefined}
+        onOpen={() => open(lineupHistoryDestination(row, fallbackEnvironmentId))}
+      >
+        {row.state === "done" ? null : spelledOut ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${labels.restore} ${title}`}
+            className="min-h-[44px] justify-center px-2 active:opacity-60 disabled:opacity-40"
+            disabled={disabled}
+            onPress={() => void readd(row)}
+          >
+            <Text className="text-sm font-t3-medium text-primary-text">
+              {busy === row.nodeId ? labels.restoring : labels.restore}
+            </Text>
+          </Pressable>
+        ) : (
+          <RowAction
+            symbol="arrow.uturn.backward"
+            label={`${labels.readd}: ${title}`}
+            busy={busy === row.nodeId}
+            disabled={disabled}
+            onPress={() => void readd(row)}
+          />
+        )}
+      </HistoryRow>
+      {row.state === "done" && renderReopen ? (
+        <View className="px-3 pb-2">{renderReopen(row)}</View>
+      ) : null}
+    </View>
+  );
+}
+
+/** Rows a sidebar shelf mounts at once. It sits inside another list, so it cannot recycle its own. */
+const SHELF_ROWS = 20;
+
+function LineupHistoryList({
+  rows,
+  onReadd,
+  ...entry
+}: LineupHistoryProps & {
+  pane: Pane;
+}) {
+  const { pane } = entry;
+  const history = useLineupHistory({ rows, onReadd });
+  const { shown, text, setText } = history;
+  const [limit, setLimit] = useState(SHELF_ROWS);
   return (
     <>
-      {searchable ? (
+      {/* A typed search keeps its field when the history shrinks, so it can still be cleared. */}
+      {rows.length > HISTORY_FILTER_THRESHOLD || text ? (
         <ShelfSearch
           pane={pane}
           label={labels.searchLineupHistory}
-          value={filter}
-          onChangeText={setFilter}
+          value={text}
+          onChangeText={setText}
         />
       ) : null}
       {rows.length === 0 ? (
@@ -328,48 +399,16 @@ export function LineupHistoryList({
       ) : shown.length === 0 ? (
         <ShelfNote pane={pane}>{labels.noTasksMatch}</ShelfNote>
       ) : null}
-      {shown.map(({ row, ranges, hint }) => {
-        const title = factoryHistoryTitle(row);
-        return (
-          <View key={row.nodeId}>
-            <HistoryRow
-              pane={pane}
-              title={title}
-              ranges={ranges}
-              status={lineupHistoryStatus(row)}
-              at={row.lastActivityAt}
-              hint={hint}
-              failure={failure?.nodeId === row.nodeId ? failure.message : undefined}
-              onOpen={() => open(lineupHistoryDestination(row, fallbackEnvironmentId))}
-            >
-              {row.state === "done" ? null : spelledOut ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`${labels.restore} ${title}`}
-                  className="min-h-[44px] justify-center px-2 active:opacity-60 disabled:opacity-40"
-                  disabled={busy !== null || !canOperate(row.factoryEnvironmentId)}
-                  onPress={() => void readd(row)}
-                >
-                  <Text className="text-sm font-t3-medium text-primary-text">
-                    {busy === row.nodeId ? labels.restoring : labels.restore}
-                  </Text>
-                </Pressable>
-              ) : (
-                <RowAction
-                  symbol="arrow.uturn.backward"
-                  label={`${labels.readd}: ${title}`}
-                  busy={busy === row.nodeId}
-                  disabled={busy !== null || !canOperate(row.factoryEnvironmentId)}
-                  onPress={() => void readd(row)}
-                />
-              )}
-            </HistoryRow>
-            {row.state === "done" && renderReopen ? (
-              <View className="px-3 pb-2">{renderReopen(row)}</View>
-            ) : null}
-          </View>
-        );
-      })}
+      {shown.slice(0, limit).map((found) => (
+        <LineupHistoryEntry key={found.row.nodeId} entry={found} history={history} {...entry} />
+      ))}
+      {shown.length > limit ? (
+        <ShelfLink
+          pane={pane}
+          label={labels.showMore}
+          onPress={() => setLimit(limit + SHELF_ROWS)}
+        />
+      ) : null}
     </>
   );
 }

@@ -30,6 +30,7 @@ import {
 import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet";
 import type { useMissingWorkspace } from "./useThreadWorkspace";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
+import { turnDividers } from "@t3tools/client-runtime/state/factory-board";
 import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
 import { ThreadHandoffCard } from "./ThreadHandoffCard";
 import { useFocusEffect, useIsFocused, useNavigation } from "@react-navigation/native";
@@ -273,6 +274,7 @@ import { ReadAloudBar } from "../read-aloud/ReadAloudBar";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
 import { ThreadTaskActions } from "./ThreadTaskActions";
+import { factoryTasksAtom } from "./useFactoryRun";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
@@ -547,7 +549,26 @@ function ThreadTimelineFeed(
     feedProps.queuedMessages.length === 0 &&
     pendingAcknowledgments.length === 0 &&
     hasPendingMergeBack(feedProps.threadId, structure?.projection.contextTransfers);
-  return <ThreadFeed {...feedProps} feed={feed} mergeBackPending={mergeBackPending} />;
+  // A string, so a board poll that leaves this chat's turns alone does not render the feed.
+  const dividersKey = useAtomValue(factoryTasksAtom, ({ byThread }) => {
+    const entry = byThread.get(threadKey);
+    const dividers = turnDividers(entry?.task.turns, entry?.environmentId, {
+      environmentId: feedProps.environmentId,
+      threadId: feedProps.threadId,
+    });
+    return dividers.size === 0 ? "" : JSON.stringify([...dividers]);
+  });
+  const dividers = new Map<string, string>(
+    dividersKey === "" ? [] : (JSON.parse(dividersKey) as [string, string][]),
+  );
+  return (
+    <ThreadFeed
+      {...feedProps}
+      feed={feed}
+      mergeBackPending={mergeBackPending}
+      turnDividers={dividers}
+    />
+  );
 }
 
 // Anchors, the submitted message, follow state and pending scrolls belong to

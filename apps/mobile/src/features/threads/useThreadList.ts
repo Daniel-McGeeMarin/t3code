@@ -9,9 +9,15 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
 import {
+  ACTIVE_THREADS_INITIAL_COUNT,
+  ACTIVE_THREADS_PAGE_COUNT,
+} from "@t3tools/client-runtime/state/active-row-window";
+import { arrayElementsEqual, parseThreadKey } from "@t3tools/client-runtime/state/entities";
+import {
+  THREAD_LIST_SETTLED_INITIAL_COUNT,
   THREAD_LIST_SETTLED_PAGE_COUNT,
+  THREAD_SEARCH_RESULTS_PAGE_COUNT,
   getThreadListOrderedSection,
   resolveOlderSettledScopes,
   threadListInboxReturns,
@@ -28,6 +34,8 @@ import {
 } from "@t3tools/client-runtime/state/focus";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { FactoryManagerThreadSetting, SnoozePresetSetting } from "@t3tools/contracts/settings";
+import { useAtomValue } from "@effect/atom-react";
+import * as Atom from "effect/reactivity/Atom";
 import { useLocale, useMessages } from "gt-react-native";
 import { useMemo, useState, useSyncExternalStore } from "react";
 
@@ -38,8 +46,16 @@ import {
   buildThreadListItems,
   buildThreadListRowItems,
   resolveThreadListSnoozePresetsByEnvironment,
+  threadListFocusClock,
 } from "./threadList";
 import { computeThreadMoveAvailability } from "./threadOrder";
+import { factoryTasksAtom } from "./useFactoryManager";
+
+// Called while a list is built, which a render may do at any time.
+const currentMinute = () => threadListMinute(new Date().toISOString());
+
+const noFactoryChats: ReadonlyMap<string, unknown> = new Map();
+const noFactoryTasks = Atom.make({ byThread: noFactoryChats });
 
 /**
  * Screens' select handlers read the content-only key set; a fresh one per list rebuild gave
@@ -67,7 +83,53 @@ export function useThreadListSnoozePresets(
   return { locale, minute, presetsByEnvironment };
 }
 
+/** How many rows of each kind a list shows. Every count starts over when `resetKey` changes. */
+export function useThreadListLimits(resetKey: string) {
+  const first = {
+    resetKey,
+    settled: THREAD_LIST_SETTLED_INITIAL_COUNT,
+    active: ACTIVE_THREADS_INITIAL_COUNT,
+    search: THREAD_SEARCH_RESULTS_PAGE_COUNT,
+  };
+  const [stored, setStored] = useState(first);
+  const reset = stored.resetKey !== resetKey;
+  if (reset) setStored(first);
+  const limits = reset ? first : stored;
+  return {
+    /** True on the one render that starts the counts over. */
+    reset,
+    settledLimit: limits.settled,
+    activeLimit: limits.active,
+    searchLimit: limits.search,
+    showMoreSettled: () =>
+      setStored((current) => ({
+        ...current,
+        settled: current.settled + THREAD_LIST_SETTLED_PAGE_COUNT,
+      })),
+    /** Grows the list the "Show more" row ends: Active, or a search's matches. */
+    showMoreThreads: (searching: boolean) =>
+      setStored((current) =>
+        searching
+          ? { ...current, search: current.search + THREAD_SEARCH_RESULTS_PAGE_COUNT }
+          : { ...current, active: current.active + ACTIVE_THREADS_PAGE_COUNT },
+      ),
+  };
+}
+
 type LayoutInput = Parameters<typeof buildThreadListItems>[0];
+
+/** Whether a closed shelf, a group or a folder can keep a thread listed only while it is open. */
+function selectionShapesList(
+  thread: LayoutInput["threads"][number],
+  input: Pick<LayoutInput, "projectFolders">,
+) {
+  return (
+    input.projectFolders != null ||
+    thread.group != null ||
+    thread.snoozedUntil != null ||
+    thread.settledOverride === "settled"
+  );
+}
 
 const EMPTY_ENVIRONMENT_IDS: ReadonlySet<EnvironmentId> = new Set();
 
@@ -198,6 +260,12 @@ export function useThreadList(input: {
   readonly queuedThreadKeys: ReadonlySet<string>;
   readonly highPriorityThreadKeys?: ReadonlySet<string>;
   readonly settledLimit: number;
+  /** Rows Active lists before its "Show more" row. Unset lists them all. */
+  readonly activeLimit?: number;
+  /** The best matches a search lists before its "Show more" row. Unset lists them all. */
+  readonly searchLimit?: number;
+  /** Rings by `threadKey`. A ringing chat stays listed past the Active window. */
+  readonly rings?: ReadonlyMap<string, unknown>;
   readonly now: string;
   readonly pendingOrder: LayoutInput["pendingOrder"];
   readonly shelfPreferencesLoaded: boolean;
@@ -216,6 +284,10 @@ export function useThreadList(input: {
   // The setting is a new object on every settings update, so the memo keys on its ids.
   const managerEnvironmentId = input.chats?.factoryManagerThread?.environmentId ?? null;
   const managerThreadId = input.chats?.factoryManagerThread?.threadId ?? null;
+  // The board links only a task's latest chat. Its earlier ones are known through its turns.
+  const factoryChats = useAtomValue<{ readonly byThread: ReadonlyMap<string, unknown> }>(
+    chatServers ? factoryTasksAtom : noFactoryTasks,
+  ).byThread;
   const filteredThreads = useMemo(
     () =>
       chatServers
@@ -225,9 +297,9 @@ export function useThreadList(input: {
             managerEnvironmentId !== null && managerThreadId !== null
               ? { environmentId: managerEnvironmentId, threadId: managerThreadId }
               : null,
-          )
+          ).filter((thread) => !factoryChats.has(scopedThreadKey(thread.environmentId, thread.id)))
         : input.threads,
-    [input.threads, chatServers, managerEnvironmentId, managerThreadId],
+    [input.threads, chatServers, managerEnvironmentId, managerThreadId, factoryChats],
   );
   const [retainedThreads, setRetainedThreads] = useState(filteredThreads);
   const threads = arrayElementsEqual(retainedThreads, filteredThreads)
@@ -245,8 +317,8 @@ export function useThreadList(input: {
   );
   const tasksExpanded = input.chats?.tasksExpanded === true;
   const allTasksShown = input.chats?.allTasksShown === true;
-  const activeReorderDisabled =
-    workingShelfEnabled || projectFolders !== null || input.focus !== undefined;
+  const inFocus = input.focus !== undefined;
+  const activeReorderDisabled = workingShelfEnabled || projectFolders !== null || inFocus;
   const layoutTime = useMemo(
     () => threadListLayoutTime({ threads, now: input.now, searchQuery: input.searchQuery }),
     [threads, input.now, input.searchQuery],
@@ -264,13 +336,16 @@ export function useThreadList(input: {
   // Section order does not depend on reorder permissions, so host readiness updates skip re-sorting.
   const orderedReorderSections = useMemo(
     () => ({
-      pinned: getThreadListOrderedSection({
-        threads,
-        section: "pinned",
-        pendingOrder: input.pendingOrder,
-        now: layoutTime,
-        queuedThreadKeys: input.queuedThreadKeys,
-      }),
+      // The Factory lists by lineup, so its rows never move.
+      pinned: inFocus
+        ? []
+        : getThreadListOrderedSection({
+            threads,
+            section: "pinned",
+            pendingOrder: input.pendingOrder,
+            now: layoutTime,
+            queuedThreadKeys: input.queuedThreadKeys,
+          }),
       active: activeReorderDisabled
         ? []
         : getThreadListOrderedSection({
@@ -281,7 +356,14 @@ export function useThreadList(input: {
             queuedThreadKeys: input.queuedThreadKeys,
           }),
     }),
-    [threads, input.pendingOrder, layoutTime, input.queuedThreadKeys, activeReorderDisabled],
+    [
+      threads,
+      input.pendingOrder,
+      layoutTime,
+      input.queuedThreadKeys,
+      activeReorderDisabled,
+      inFocus,
+    ],
   );
   const pinnedReorderMask =
     input.pendingOrder != null
@@ -342,54 +424,77 @@ export function useThreadList(input: {
   const { isListed, unloadedCount } = olderSettledShelf;
   const unloadedSettledCount = useMemo(
     () =>
-      unloadedCount(
-        threads.filter(
-          (thread) =>
-            thread.archivedAt === null &&
-            scopes.some(
-              (scope) =>
-                scope.environmentId === thread.environmentId &&
-                (scope.projectIds === null || scope.projectIds.includes(thread.projectId)),
+      inFocus
+        ? 0
+        : unloadedCount(
+            threads.filter(
+              (thread) =>
+                thread.archivedAt === null &&
+                scopes.some(
+                  (scope) =>
+                    scope.environmentId === thread.environmentId &&
+                    (scope.projectIds === null || scope.projectIds.includes(thread.projectId)),
+                ),
             ),
-        ),
-      ),
-    [threads, scopes, unloadedCount],
+          ),
+    [inFocus, threads, scopes, unloadedCount],
   );
-  const partitionAt = input.focus ? input.now : layoutTime;
-  const layout = useMemo(
+  const focusThreads = input.focus?.allThreads;
+  // Both clocks hold still between the moments that change the list, so a minute rebuilds nothing.
+  const partitionAt = useMemo(
     () =>
-      buildThreadListItems({
-        resolve: messages,
-        focus: input.focus,
-        pendingOrder: input.pendingOrder,
-        threads: threads.filter((thread) => thread.archivedAt === null),
-        environmentId: input.environmentId,
-        projectRefs: input.projectRefs,
-        scopedProjects: input.scopedProjects,
-        searchQuery: input.searchQuery,
-        messageMatches: input.searchMatches,
-        ...(input.projectTitleByKey === undefined
-          ? {}
-          : { projectTitleByKey: input.projectTitleByKey }),
-        ...(input.environmentLabelById === undefined
-          ? {}
-          : { environmentLabelById: input.environmentLabelById }),
-        queuedThreadKeys: input.queuedThreadKeys,
-        highPriorityThreadKeys: input.highPriorityThreadKeys,
-        settledLimit: input.settledLimit,
-        now: partitionAt,
-        workingShelfEnabled,
-        workingShelfExpanded: input.workingShelfExpanded,
-        projectFolders,
-        inboxReturnAt: inbox.returnedAt,
-        isWorking: inbox.isWorking,
-        snoozedShelfExpanded: input.snoozedShelfExpanded,
-        settledShelfExpanded: input.settledShelfExpanded,
-        selectedThreadKey: input.selectedThreadKey,
-        toggledGroupKeys: input.toggledGroupKeys,
-        isListedSettled: isListed,
-        unloadedSettledCount,
-      }),
+      inFocus
+        ? threadListFocusClock(
+            focusThreads ? [threads, focusThreads] : [threads],
+            Date.parse(input.now),
+          ).at
+        : layoutTime,
+    [inFocus, threads, focusThreads, input.now, layoutTime],
+  );
+  const ringingKeys = useKeySet(
+    [...(input.rings?.keys() ?? [])]
+      .map((key) => {
+        const ref = parseThreadKey(key);
+        return scopedThreadKey(ref.environmentId, ref.threadId);
+      })
+      .sort()
+      .join("\n"),
+  );
+  const layoutInput = useMemo(
+    (): LayoutInput => ({
+      resolve: messages,
+      focus: input.focus,
+      pendingOrder: input.pendingOrder,
+      threads: threads.filter((thread) => thread.archivedAt === null),
+      environmentId: input.environmentId,
+      projectRefs: input.projectRefs,
+      scopedProjects: input.scopedProjects,
+      searchQuery: input.searchQuery,
+      messageMatches: input.searchMatches,
+      ...(input.projectTitleByKey === undefined
+        ? {}
+        : { projectTitleByKey: input.projectTitleByKey }),
+      ...(input.environmentLabelById === undefined
+        ? {}
+        : { environmentLabelById: input.environmentLabelById }),
+      queuedThreadKeys: input.queuedThreadKeys,
+      highPriorityThreadKeys: input.highPriorityThreadKeys,
+      settledLimit: input.settledLimit,
+      activeLimit: input.activeLimit,
+      maxSearchResults: input.searchLimit,
+      keepActiveThreadKeys: ringingKeys,
+      now: partitionAt,
+      workingShelfEnabled,
+      workingShelfExpanded: input.workingShelfExpanded,
+      projectFolders,
+      inboxReturnAt: inbox.returnedAt,
+      isWorking: inbox.isWorking,
+      snoozedShelfExpanded: input.snoozedShelfExpanded,
+      settledShelfExpanded: input.settledShelfExpanded,
+      toggledGroupKeys: input.toggledGroupKeys,
+      isListedSettled: isListed,
+      unloadedSettledCount,
+    }),
     [
       input.pendingOrder,
       input.focus,
@@ -405,6 +510,9 @@ export function useThreadList(input: {
       input.queuedThreadKeys,
       input.highPriorityThreadKeys,
       input.settledLimit,
+      input.activeLimit,
+      input.searchLimit,
+      ringingKeys,
       partitionAt,
       workingShelfEnabled,
       input.workingShelfExpanded,
@@ -413,11 +521,42 @@ export function useThreadList(input: {
       inbox.isWorking,
       input.snoozedShelfExpanded,
       input.settledShelfExpanded,
-      input.selectedThreadKey,
       input.toggledGroupKeys,
       isListed,
       unloadedSettledCount,
     ],
+  );
+  const selectedThreadKey =
+    inFocus || input.searchQuery.trim() !== "" ? null : input.selectedThreadKey;
+  const selectedThread = useMemo(
+    () =>
+      selectedThreadKey === null
+        ? undefined
+        : threads.find(
+            (thread) => scopedThreadKey(thread.environmentId, thread.id) === selectedThreadKey,
+          ),
+    [threads, selectedThreadKey],
+  );
+  const shapesList = selectedThread !== undefined && selectionShapesList(selectedThread, input);
+  // Opening an ordinary listed chat changes no row's place, so it reuses the list built without it.
+  const unselectedLayout = useMemo(
+    () => (shapesList ? null : buildThreadListItems(layoutInput)),
+    [shapesList, layoutInput],
+  );
+  const missingSelectedKey =
+    selectedThread === undefined ||
+    unselectedLayout?.items.some(
+      ({ thread }) =>
+        thread.id === selectedThread.id && thread.environmentId === selectedThread.environmentId,
+    )
+      ? null
+      : selectedThreadKey;
+  const layout = useMemo(
+    () =>
+      unselectedLayout !== null && missingSelectedKey === null
+        ? unselectedLayout
+        : buildThreadListItems({ ...layoutInput, selectedThreadKey: missingSelectedKey }),
+    [unselectedLayout, layoutInput, missingSelectedKey],
   );
   const olderSettledFailed = useOlderSettledShelfGrowth(
     olderSettledShelf,
@@ -473,7 +612,9 @@ export function useThreadList(input: {
       settledCount: layout.settledCount,
       settledShelfExpanded: input.settledShelfExpanded,
       settledShelfHeaderIndex: layout.settledShelfHeaderIndex,
-      snoozeLabelNow: threadListMinute(input.now),
+      hiddenCount: layout.hiddenActiveCount || layout.hiddenSearchCount,
+      // Only a row's first label. Mounted rows follow the minute on their own.
+      snoozeLabelNow: currentMinute(),
       pinReorderEnvironmentIds: visibleReorderEnvironmentIds.pinReorderEnvironmentIds,
       activeReorderEnvironmentIds: visibleReorderEnvironmentIds.activeReorderEnvironmentIds,
       workingShelfEnabled: activeReorderDisabled,
@@ -492,7 +633,6 @@ export function useThreadList(input: {
     input.workingShelfExpanded,
     input.snoozedShelfExpanded,
     input.settledShelfExpanded,
-    input.now,
     visibleReorderMask,
     activeReorderDisabled,
     input.queuedThreadKeys,

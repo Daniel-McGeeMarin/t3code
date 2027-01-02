@@ -25,6 +25,7 @@ import {
   steadyNavigationThreadShellsAtom,
   useThreadListOnScreen,
 } from "../../state/threads";
+import { ThreadPrDemandProvider } from "../../state/thread-pr-demand";
 import { useLaunchingThreads, usePendingNewTasks } from "../../state/use-pending-new-tasks";
 import { useWorkspaceState } from "../../state/workspace";
 import {
@@ -57,10 +58,32 @@ import { WorkspaceListEmptyDetail } from "../layout/workspace/WorkspaceListEmpty
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { buildHomeListFilterMenuItems, homeListFilterEnvironments } from "./home-list-filter-menu";
 
+/**
+ * In split view the sidebar holds the list, and this route shows an empty detail beside it. That
+ * is decided before anything reads the threads, so the list is never derived twice.
+ */
 export function HomeRouteScreen() {
+  const nativePrimaryColumn = use(NativePrimaryColumnContext);
+  const { layout } = useAdaptiveWorkspaceLayout();
+  return layout.usesSplitView && !nativePrimaryColumn ? <HomeEmptyDetail /> : <HomeListRoute />;
+}
+
+function HomeEmptyDetail() {
+  const { startNewTask } = useAdaptiveWorkspaceLayout();
+  const { state: catalogState } = useWorkspaceState();
+  const navigation = useNavigation();
+  return (
+    <WorkspaceListEmptyDetail
+      hasConnections={catalogState.hasConnections}
+      onAddConnection={() => openSettings(navigation, "SettingsEnvironmentNew")}
+      onStartNewTask={startNewTask}
+    />
+  );
+}
+
+function HomeListRoute() {
   const gt = useGT();
   const m = useMessages();
-  const nativePrimaryColumn = use(NativePrimaryColumnContext);
   const { layout, setPrimarySidebarSearchQuery, startNewTask } = useAdaptiveWorkspaceLayout();
   const { primarySidebarSearchQuery } = useWorkspacePaneState();
   const selectDetail = useSelectWorkspaceDetail();
@@ -81,9 +104,7 @@ export function HomeRouteScreen() {
   // From the query, not its setters, which the native search bar and recents bypass. Results
   // read live rows, so the held list is off screen and catches up meanwhile.
   const searching = searchQuery.trim().length > 0;
-  useThreadListOnScreen(
-    visible && !searching && (!layout.usesSplitView || Boolean(nativePrimaryColumn)),
-  );
+  useThreadListOnScreen(visible && !searching);
   const threads = useLaunchingThreads(
     useAtomValueWhileVisible(
       searching ? searchThreadShellsAtom : steadyNavigationThreadShellsAtom,
@@ -130,6 +151,7 @@ export function HomeRouteScreen() {
     archiveThread,
     confirmDeleteThread,
     settleThread,
+    completeFactoryTask,
     snoozeThread,
     unsnoozeThread,
     pinThread,
@@ -199,18 +221,9 @@ export function HomeRouteScreen() {
     setSelection(effectiveSelection);
   }
 
-  if (layout.usesSplitView && !nativePrimaryColumn) {
-    return (
-      <WorkspaceListEmptyDetail
-        hasConnections={catalogState.hasConnections}
-        onAddConnection={() => openSettings(navigation, "SettingsEnvironmentNew")}
-        onStartNewTask={startNewTask}
-      />
-    );
-  }
-
   return (
-    <>
+    // Rows kept mounted under a thread stop asking for pull request state and ticking.
+    <ThreadPrDemandProvider visible={visible}>
       <WorkspaceListHeader
         accessibilityLabel={gt`T3 Code, Threads`}
         onOpenEnvironments={() => openSettings(navigation, "SettingsEnvironments")}
@@ -248,6 +261,7 @@ export function HomeRouteScreen() {
         onArchiveThread={archiveThread}
         onDeleteThread={confirmDeleteThread}
         onSettleThread={settleThread}
+        onCompleteFactoryTask={completeFactoryTask}
         onSnoozeThread={snoozeThread}
         onUnsnoozeThread={unsnoozeThread}
         onUnsettleThread={unsettleThread}
@@ -302,6 +316,6 @@ export function HomeRouteScreen() {
         threads={threads}
         visible={visible}
       />
-    </>
+    </ThreadPrDemandProvider>
   );
 }

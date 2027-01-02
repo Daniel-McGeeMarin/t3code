@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { defaultFocusExpansion } from "@t3tools/client-runtime/state/focus";
 import type { OlderSettledShelfEnvironment } from "@t3tools/client-runtime/state/threads";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import * as DateTime from "effect/DateTime";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -25,7 +26,10 @@ import { isSimpleActiveInsertion } from "./thread-list-scroll-anchor";
 import { useThreadList, useThreadListSnoozePresets } from "./useThreadList";
 import { useThreadListSearchMatches } from "./useThreadListSearchMatches";
 
-const { fleet } = vi.hoisted(() => ({ fleet: { current: [] as readonly object[] } }));
+const { factoryChats, fleet } = vi.hoisted(() => ({
+  factoryChats: new Map<string, object>(),
+  fleet: { current: [] as readonly object[] },
+}));
 
 vi.mock("../../state/threads", () => ({
   olderSettledThreads: {
@@ -43,7 +47,7 @@ vi.mock("../../state/focus", async () => {
 });
 vi.mock("./useFactoryManager", async () => {
   const { Atom } = await import("effect/reactivity");
-  return { factoryTasksAtom: Atom.make({ byId: new Map(), byThread: new Map() }) };
+  return { factoryTasksAtom: Atom.make({ byId: new Map(), byThread: factoryChats }) };
 });
 vi.mock("../../state/queries", () => {
   const matches: readonly never[] = [];
@@ -61,6 +65,11 @@ vi.mock("../../state/queries", () => {
 vi.mock("../../state/atom-registry", async () => {
   const { AtomRegistry } = await import("effect/reactivity");
   return { appAtomRegistry: AtomRegistry.make() };
+});
+
+const refOf = (thread: { readonly environmentId: EnvironmentId; readonly id: ThreadId }) => ({
+  environmentId: thread.environmentId,
+  threadId: thread.id,
 });
 
 it("reuses a large thread list across tab renders and updates when its inputs change", async () => {
@@ -140,14 +149,46 @@ it("reuses a large thread list across tab renders and updates when its inputs ch
 
   const nextMinute = { ...input, now: "2026-01-02T00:01:00.000Z" };
   await act(async () => root.render(<Probe input={nextMinute} tab="chats" />));
+  // A minute moves no row, so neither the partition nor the row array is built again.
   expect(seen.at(-1)!.layout).toBe(initial.layout);
-  expect(seen.at(-1)!.items).not.toBe(initial.items);
-  // Rows whose labels hold still compare equal, so the recycler leaves them alone.
-  expect(
-    seen
-      .at(-1)!
-      .items.filter((item, index) => !threadListRowsAreEqual(initial.items[index]!, item)),
-  ).toEqual([]);
+  expect(seen.at(-1)!.items).toBe(initial.items);
+
+  // Opening a listed chat leaves every row in place. One in a closed shelf has to be added.
+  const open = (id: string) => `${threads.find((thread) => thread.id === id)!.environmentId}:${id}`;
+  await act(async () =>
+    root.render(<Probe input={{ ...input, selectedThreadKey: open("thread-3") }} tab="chats" />),
+  );
+  expect(seen.at(-1)!.layout).toBe(initial.layout);
+  expect(seen.at(-1)!.items).toBe(initial.items);
+  await act(async () =>
+    root.render(<Probe input={{ ...input, selectedThreadKey: open("thread-900") }} tab="chats" />),
+  );
+  expect(seen.at(-1)!.layout.items.some((item) => item.thread.id === "thread-900")).toBe(true);
+
+  // Past the window, only the open chat and ringing ones stay listed.
+  const windowed = {
+    ...input,
+    activeLimit: 80,
+    searchLimit: 50,
+    settledShelfExpanded: false,
+    selectedThreadKey: open(initial.layout.items[120]!.thread.id),
+    rings: new Map([[threadKey(refOf(initial.layout.items[130]!.thread)), "now"]]),
+  };
+  await act(async () => root.render(<Probe input={windowed} tab="chats" />));
+  const moreRow = (list: ReturnType<typeof useThreadList>) =>
+    list.items.find((item) => item.type === "list-active-more");
+  expect(seen.at(-1)!.layout.items).toHaveLength(82);
+  expect(moreRow(seen.at(-1)!)).toMatchObject({ hiddenCount: 68 });
+  await act(async () =>
+    root.render(<Probe input={{ ...windowed, activeLimit: 160 }} tab="chats" />),
+  );
+  expect(seen.at(-1)!.layout.items).toHaveLength(150);
+  expect(moreRow(seen.at(-1)!)).toBeUndefined();
+  await act(async () =>
+    root.render(<Probe input={{ ...windowed, searchQuery: "Thread" }} tab="chats" />),
+  );
+  expect(seen.at(-1)!.layout.items).toHaveLength(50);
+  expect(moreRow(seen.at(-1)!)).toMatchObject({ hiddenCount: 1150 });
 
   await act(async () => root.render(<Probe input={{ ...input, environmentId }} tab="chats" />));
   expect(seen.at(-1)!.layout.items).toHaveLength(85);
@@ -233,7 +274,7 @@ it("reuses a large thread list across tab renders and updates when its inputs ch
     root.render(<Probe input={{ ...clockInput, now: "2026-01-02T00:02:00.000Z" }} tab="chats" />),
   );
   expect(seen.at(-1)!.layout).toBe(afterClock.layout);
-  expect(seen.at(-1)!.items).not.toBe(afterClock.items);
+  expect(seen.at(-1)!.items).toBe(afterClock.items);
 
   await act(async () =>
     root.render(<Probe input={{ ...clockInput, now: "2026-01-02T00:00:20.000Z" }} tab="chats" />),
@@ -834,7 +875,10 @@ it("keeps the Factory Manager's chat out of Chats until its slot clears or moves
         ...(isFactory ? { isFactory: true } : {}),
       }),
     );
-  const threads = [thread("manager"), thread("chat"), thread("task", true)];
+  const threads = [thread("manager"), thread("chat"), thread("task", true), thread("earlier")];
+  // An earlier chat of a task. No board link or flag marks it, only the task's turns.
+  factoryChats.set(`${environmentId}:earlier`, {});
+  using _factoryChats = { [Symbol.dispose]: () => factoryChats.clear() };
   const environmentIds = new Set([environmentId]);
   const base: Parameters<typeof useThreadList>[0] = {
     threads,
@@ -903,7 +947,7 @@ it("keeps the Factory Manager's chat out of Chats until its slot clears or moves
   // Removed: both are back.
   expect(await listed(chats(null))).toEqual(["chat", "manager"]);
   // Outside the Chats tab, such as a search, nothing is hidden.
-  expect(await listed(base)).toEqual(["chat", "manager", "task"]);
+  expect(await listed(base)).toEqual(["chat", "earlier", "manager", "task"]);
 });
 
 it("finds an emergency chat by the live title and role it shows, not only its stored title", async () => {

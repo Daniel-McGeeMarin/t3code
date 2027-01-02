@@ -11,9 +11,11 @@ import {
 } from "@t3tools/shared/textDirection";
 import { useNavigation } from "@react-navigation/native";
 import { T, useGT, plural, part } from "gt-react-native";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from "react-native";
 import Animated, {
+  runOnJS,
+  useAnimatedReaction,
   useAnimatedStyle,
   useSharedValue,
   type DerivedValue,
@@ -138,7 +140,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const count = props.pendingUserInput.questions.length;
   const canRespond = props.pendingUserInput.responseCapability !== "not_resumable";
   const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
-  const responseDisabled = !canRespond || isResponding;
+  const responseDisabled = !props.canOperateThread || !canRespond || isResponding;
   const setDirection = markdownFieldsDirection(
     props.pendingUserInput.questions.flatMap((question) => [
       question.header,
@@ -148,6 +150,16 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
   );
 
   const { cardCoverage, cardProgress, maxHeight } = props;
+  // The questions leave once the card has slid away, so a collapsed card holds no editors.
+  const [slidAway, setSlidAway] = useState(props.collapsed);
+  if (slidAway && !props.collapsed) setSlidAway(false);
+  useAnimatedReaction(
+    () => cardProgress.value === 0,
+    (atRest, wasAtRest) => {
+      if (atRest && !wasAtRest) runOnJS(setSlidAway)(true);
+    },
+  );
+  const showsQuestions = !props.collapsed || !slidAway;
   const barHeightRef = useRef(0);
   const cardHeightRef = useRef(0);
   const cardHeight = useSharedValue(0);
@@ -386,7 +398,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
             label={count === 1 ? gt`Submit answer` : gt`Submit answers`}
             fullWidth
             tone={props.answers ? "primary" : "secondary"}
-            disabled={!props.canOperateThread || responseDisabled || props.answers === null}
+            disabled={responseDisabled || props.answers === null}
             onPress={() => void props.onSubmit()}
           />
         </View>
@@ -396,7 +408,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         <Button
           label={gt`Dismiss without answering`}
           tone="text"
-          disabled={isResponding}
+          disabled={!props.canOperateThread || isResponding}
           onPress={() => void props.onDismiss()}
         />
       ) : null}
@@ -419,7 +431,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         className="absolute inset-x-0 bottom-0 justify-end overflow-hidden"
         style={overlayHeightStyle}
       >
-        {card}
+        {showsQuestions ? card : null}
       </Animated.View>
     </Animated.View>
   );

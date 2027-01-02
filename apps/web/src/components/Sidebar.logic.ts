@@ -1,4 +1,5 @@
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { windowActiveItems } from "@t3tools/client-runtime/state/active-row-window";
 import {
   resolveThreadConnectionStatus,
   resolveThreadWorkingStartedAt,
@@ -252,10 +253,6 @@ export function sidebarListItemId(item: SidebarListItem): string {
   return item.kind === "marker" ? sidebarMarkerId(item.marker) : item.key;
 }
 
-/** Rows Active draws at first, and how many more each "Show more" reveals. */
-export const ACTIVE_THREADS_INITIAL_COUNT = 80;
-export const ACTIVE_THREADS_PAGE_COUNT = 80;
-
 export interface ActiveRowWindow {
   /** The same rows in the same order, with the ones past the window marked `hidden`. */
   readonly items: readonly SidebarListItem[];
@@ -267,42 +264,34 @@ export interface ActiveRowWindow {
 const NO_KEYS: ReadonlySet<string> = new Set();
 
 /**
- * Draws the first `limit` rows of Active, and past them only the rows in `keep`. The rest stay in
- * the list, so a drop still writes the whole order. A group is drawn whole or not at all, so a
- * heading never carries rows the user cannot see.
+ * Marks the rows `windowActiveItems` leaves out. They stay in the list, so a drop still writes the
+ * whole order.
  */
 export function windowActiveRows(
   items: readonly SidebarListItem[],
   limit: number,
   keep: ReadonlySet<string> = NO_KEYS,
 ): ActiveRowWindow {
-  if (items.length <= limit) return { items, hiddenKeys: NO_KEYS, hiddenThreadCount: 0 };
-  const hiddenKeys = new Set<string>();
-  let hiddenThreadCount = 0;
-  let drawn = 0;
-  for (let index = 0; index < items.length;) {
-    const start = index;
-    const item = items[index++]!;
-    if (item.kind === "group") while (inGroup(items[index], item.group)) index += 1;
-    if (item.kind === "marker" || item.section !== "active") continue;
-    const rows: string[] = [];
-    for (let at = start; at < index; at += 1) {
-      const row = items[at]!;
-      if (row.kind !== "marker" && !row.hidden) rows.push(row.key);
-    }
-    if (drawn < limit) drawn += rows.length;
-    else if (!rows.some((key) => keep.has(key))) {
-      for (const key of rows) hiddenKeys.add(key);
-      hiddenThreadCount += item.kind === "group" ? index - start - 1 : 1;
-    }
-  }
-  if (hiddenKeys.size === 0) return { items, hiddenKeys: NO_KEYS, hiddenThreadCount };
+  const unwindowed = { items, hiddenKeys: NO_KEYS, hiddenThreadCount: 0 };
+  if (items.length <= limit) return unwindowed;
+  const active = items.flatMap((item) =>
+    item.kind !== "marker" && item.section === "active" ? [item] : [],
+  );
+  const { hiddenItems, hiddenCount } = windowActiveItems(active, {
+    limit,
+    groupOf: (item) => item.group,
+    isKept: (item) => !item.hidden && keep.has(item.key),
+    isHeading: (item) => item.kind === "group",
+    isCollapsed: (item) => item.hidden === true,
+  });
+  if (hiddenItems.length === 0) return unwindowed;
+  const hiddenKeys = new Set(hiddenItems.flatMap((item) => (item.hidden ? [] : [item.key])));
   return {
     items: items.map((item): SidebarListItem =>
       item.kind !== "marker" && hiddenKeys.has(item.key) ? { ...item, hidden: true } : item,
     ),
     hiddenKeys,
-    hiddenThreadCount,
+    hiddenThreadCount: hiddenCount,
   };
 }
 

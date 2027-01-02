@@ -7,6 +7,7 @@ import {
   leverageLabel,
   linkedFactoryProgress,
   matchTaskProject,
+  needsTaskDetail,
   openBlockers,
   parentChat,
   taskBand,
@@ -273,12 +274,14 @@ function useAgentStart(
   const [chosen, setChosen] = useState<ProjectId | null>(null);
   const [edit, setEdit] = useState<{ prompt: string; revision: Task["revision"] } | null>(null);
   const [requestId] = useState(() => randomUUID());
+  const detailPending = needsTaskDetail(node);
   const original = node.starterPrompt ?? "";
   const prompt = edit?.prompt ?? original;
   const obsolete = !!edit && edit.revision !== node.revision && prompt !== original;
   const projectId = matchTaskProject(node.project, projects, chosen);
   const done = taskBand(node) === "completed";
   const start = async () => {
+    if (detailPending) return;
     const result = await commands.submit({
       ...graphSubject(environmentId, node),
       ...(external
@@ -290,6 +293,7 @@ function useAgentStart(
       onOpen({ environmentId: result.environmentId, threadId: result.threadId }, result.draft);
   };
   const save = async () => {
+    if (detailPending) return;
     const saved = await commands.submit({
       ...graphSubject(environmentId, node),
       action: "save_prompt",
@@ -306,12 +310,13 @@ function useAgentStart(
     original,
     prompt,
     obsolete,
+    detailPending,
     done,
     canStart:
       !done &&
       node.triageState !== "parked" &&
       (node.state ? node.state === "ready" || node.state === "unstarted" : !workerThread(node)),
-    disabled: readOnly || busy || obsolete,
+    disabled: readOnly || busy || obsolete || detailPending,
     saveBeforeStart: !!node.state && autonomyOf(node) === "auto" && prompt !== original,
     start,
     save,
@@ -332,7 +337,17 @@ function AgentControls({
 }) {
   const gt = useGT();
   const { environmentId, readOnly, busy } = commands;
-  const { projects, projectId, setChosen, edit, setEdit, original, prompt, obsolete } = agent;
+  const {
+    projects,
+    projectId,
+    setChosen,
+    edit,
+    setEdit,
+    original,
+    prompt,
+    obsolete,
+    detailPending,
+  } = agent;
   const { done, canStart, disabled, start, save } = agent;
   const workspace =
     !node.state && projects.length > 1 ? (
@@ -393,7 +408,7 @@ function AgentControls({
               size="sm"
               placeholder={gt`Leave blank to open a draft with the task context.`}
               value={prompt}
-              disabled={busy}
+              disabled={busy || detailPending}
               onChange={(e) =>
                 setEdit({ prompt: e.target.value, revision: edit?.revision ?? node.revision })
               }

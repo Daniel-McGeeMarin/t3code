@@ -7,6 +7,7 @@ import {
   orderedTurns,
   releasePauseReason,
   reviewTurns,
+  selectViewedTurn,
   starterTurnName,
   taskStateName,
   turnEndingName,
@@ -285,19 +286,7 @@ export function useViewedTurn(
   const viewed = useThreadMessageJump((state) =>
     state.viewed?.threadKey === key ? state.viewed : null,
   );
-  // A newly claimed turn supersedes a previous selection in the same chat.
-  const bookmark =
-    viewed?.latestTurn === undefined || viewed.latestTurn === turns.at(-1)?.turnSeq
-      ? viewed?.messageId
-      : undefined;
-  if (!current) return;
-  const here = (turn: FactoryTurn) =>
-    turn.threadId === current.threadId &&
-    (turn.environmentId ?? environmentId) === current.environmentId;
-  return (
-    (bookmark && turns.find((turn) => here(turn) && turn.threadBookmarkMsgId === bookmark)) ||
-    turns.findLast(here)
-  );
+  return selectViewedTurn(turns, environmentId, current, viewed);
 }
 
 /** Reviews stay out of the way until asked for, unless the chat on screen is one. */

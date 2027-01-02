@@ -67,7 +67,7 @@ function threadDetailToShell(projection: ThreadStructure | null) {
   const latestRun = deriveLatestThreadRun(projection);
   const runtime = deriveThreadStructureRuntime(projection);
   const pendingRequest =
-    projection.runtimeRequests.find((request) => request.status === "pending") ?? null;
+    projection.runtimeRequests.findLast((request) => request.status === "pending") ?? null;
   const latestRunRecord = projection.runs.at(-1);
   return {
     id: thread.id,
@@ -83,6 +83,14 @@ function threadDetailToShell(projection: ThreadStructure | null) {
     pullRequests: thread.pullRequests,
     branchPullRequest: thread.branchPullRequest ?? null,
     activeProviderThreadId: thread.activeProviderThreadId,
+    issues: thread.issues,
+    historyOrigin: thread.historyOrigin,
+    linkOrigin: thread.linkOrigin,
+    delegatedFrom: thread.delegatedFrom,
+    workflowRun: thread.workflowRun,
+    isFactory: thread.isFactory,
+    handoff: thread.handoff,
+    ring: thread.ring,
     lineage: thread.lineage,
     forkedFrom: thread.forkedFrom,
     createdBy: thread.createdBy,
@@ -96,7 +104,21 @@ function threadDetailToShell(projection: ThreadStructure | null) {
         : { id: pendingRequest.id, kind: pendingRequest.kind, createdAt: pendingRequest.createdAt },
     latestVisibleMessage: null,
     latestUserMessageAt: latestUserMessageAt(projection),
-    hasActionableProposedPlan: false,
+    hasActionableProposedPlan: projection.plans.some(
+      (plan) => plan.kind === "proposed_plan" && plan.status === "active",
+    ),
+    providerInstanceHistory: [
+      ...new Set(
+        projection.providerThreads
+          .filter(
+            (candidate) => candidate.appThreadId === thread.id && candidate.ownerNodeId === null,
+          )
+          .map((candidate) => candidate.providerInstanceId),
+      ),
+    ],
+    goal:
+      projection.providerThreads.find((candidate) => candidate.id === thread.activeProviderThreadId)
+        ?.goal ?? null,
     itemCount: projection.turnItems.length,
     visibleItemCount: projection.visibleTurnItems.length,
     createdAt: thread.createdAt,

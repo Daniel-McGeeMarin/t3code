@@ -49,11 +49,12 @@ describe("filterLineupHistory", () => {
   const short = Array.from({ length: HISTORY_FILTER_THRESHOLD }, (_, index) => row(`${index}`));
   const long = [...short, row("flaky", { title: "Fix the flaky test", landmark: "Flaky suite" })];
 
-  it("lists a short history whole, whatever was typed before it shrank", () => {
-    expect(filterLineupHistory(short, "nothing matches this")).toBe(short);
+  it("searches a short history too", () => {
+    expect(filterLineupHistory(short, "nothing matches this")).toEqual([]);
+    expect(filterLineupHistory(long.slice(-1), "flaky")).toHaveLength(1);
   });
 
-  it("matches a longer history on title or landmark, ignoring case and outer spaces", () => {
+  it("matches a history on title or landmark, ignoring case and outer spaces", () => {
     expect(filterLineupHistory(long, "")).toBe(long);
     expect(filterLineupHistory(long, "  FLAKY TEST ").map((entry) => entry.nodeId)).toEqual([
       "flaky",
@@ -79,9 +80,8 @@ describe("searchLineupHistory", () => {
   ];
   const ids = (query: string) => searchLineupHistory(rows, query, NOW).map(({ row }) => row.nodeId);
 
-  it("lists everything unranked until there is a query and a history long enough to search", () => {
+  it("lists everything unranked until there is a query", () => {
     expect(ids("")).toEqual(rows.map((entry) => entry.nodeId));
-    expect(searchLineupHistory(filler, "nothing matches this", NOW)).toHaveLength(filler.length);
   });
 
   it("finds several words in any order, and forgives a typo", () => {

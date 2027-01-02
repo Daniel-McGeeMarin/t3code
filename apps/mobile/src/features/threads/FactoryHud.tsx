@@ -7,7 +7,6 @@ import {
   alarmLabel,
   cleanEmergencyTitle,
   compactAlarmLabel,
-  emergencySummary,
   fleetHudEmergencies,
   fleetHudIncidents,
   fleetMessReports,
@@ -19,7 +18,6 @@ import {
   incidentHasActiveThread,
   incidentLeadFixMeta,
   incidentLivePhase,
-  incidentSummary,
   incidentThreadKeys,
   overrideMutations,
   taskEmergencyChildChats,
@@ -28,10 +26,14 @@ import {
   taskPrimaryChat,
   taskThreadKeys,
   latestWorkChat,
+  incidentPrimaryChat,
+  summarizeHudEmergencyGroup,
+  summarizeHudIncidentGroup,
   type EmergencyPhaseBadge,
   type FleetHudEmergency,
   type FleetHudIncident,
   type FleetMessAlert,
+  type HudGroupSummary,
   type IncidentChildChat,
 } from "@t3tools/client-runtime/state/factory-board";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
@@ -61,10 +63,13 @@ import { Sheet } from "../../components/ui/Sheet";
 import { cn } from "../../lib/cn";
 import { useQuietThreadShell } from "../../state/entities";
 import { focusEnvironment } from "../../state/focus";
+import { environmentIdentitiesAtom } from "../../state/presentation";
 import { useEnvironmentScope } from "../../state/session";
+import { useWarmLineupThreads, warmWarRoom } from "../../state/threadPrefetch";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
+  AllIncidentCustomers,
   CurrentChatPill,
   emergencySurface,
   EmergencyPhasePill,
@@ -138,6 +143,32 @@ function DismissAlert({
   );
 }
 
+/** Returns a dismissed emergency, listed only while its chat is open, to the HUD. */
+function RepinAlert({
+  environmentId,
+  taskId,
+  title,
+}: {
+  environmentId: EnvironmentId;
+  taskId: string;
+  title: string;
+}) {
+  const { busy, readOnly, submit } = useFactoryAction(environmentId);
+  return (
+    <Button
+      label="Pin to HUD"
+      icon="pin"
+      size="compact"
+      loading={busy}
+      disabled={readOnly}
+      accessibilityLabel={`Pin ${title} to the Emergency HUD`}
+      onPress={() =>
+        void submit({ environmentId, action: "dismiss_emergency", taskId, dismissed: false })
+      }
+    />
+  );
+}
+
 function RingingThread({
   ringKey,
   taskTitle,
@@ -151,6 +182,11 @@ function RingingThread({
   const ref = parseThreadKey(ringKey);
   const thread = useQuietThreadShell(ref);
   const openChat = useOpenLinkedThread();
+  const environment = useAtomValue(environmentIdentitiesAtom, (environments) =>
+    environments.length > 1
+      ? environments.find(({ environmentId }) => environmentId === ref.environmentId)?.label
+      : undefined,
+  );
   const canOperate = useEnvironmentScope(ref.environmentId, AuthOrchestrationOperateScope);
   const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata, { reportFailure: false });
   const ring = thread?.ring;
@@ -170,6 +206,11 @@ function RingingThread({
         <View className="flex-row items-center gap-1">
           <SymbolView name="bell.badge" size={14} tintColorClassName="accent-danger-foreground" />
           <Text className="text-xs font-t3-bold text-danger-foreground">{gt`Ringing`}</Text>
+          {environment ? (
+            <Text numberOfLines={1} className="min-w-0 shrink text-xs text-foreground-muted">
+              {environment}
+            </Text>
+          ) : null}
         </View>
         {title !== taskTitle ? (
           <Text numberOfLines={2} className="text-sm font-t3-medium">
@@ -235,11 +276,13 @@ function EmergencyCard({
   hasChat,
   ringKeys,
   facts,
+  details,
   childChats,
   childrenAreTurns = false,
   onOpen,
   onOpenChild,
   onOpenRoom,
+  onOpenFactory,
   close,
 }: {
   environmentId: EnvironmentId;
@@ -256,11 +299,14 @@ function EmergencyCard({
   hasChat: boolean;
   ringKeys: readonly string[];
   facts: ReactNode;
+  /** What opens in place under the facts, outside the card's own press target. */
+  details?: ReactNode;
   childChats: readonly IncidentChildChat[];
   childrenAreTurns?: boolean;
   onOpen: () => void;
   onOpenChild: (child: IncidentChildChat) => void;
   onOpenRoom: () => void;
+  onOpenFactory: () => void;
   close: () => void;
 }) {
   const reveal = useContext(RevealRowContext);
@@ -300,7 +346,8 @@ function EmergencyCard({
         <View className="flex-row items-center gap-2">
           <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
             <EmergencyPhasePill badge={badge} />
-            {pinned ? <Alarm task={alarm} /> : <EmergencyRolePill label="Dismissed" />}
+            <Alarm task={alarm} />
+            {pinned ? null : <EmergencyRolePill label="Dismissed" />}
             {roleLabel ? <EmergencyRolePill label={roleLabel} /> : null}
           </View>
           {isActive ? (
@@ -315,6 +362,7 @@ function EmergencyCard({
         </Text>
         {facts}
       </Pressable>
+      {details}
       {childChats.map((child) => (
         <IncidentChild
           key={child.key}
@@ -334,19 +382,33 @@ function EmergencyCard({
         <RingingThread key={key} ringKey={key} taskTitle={title} close={close} />
       ))}
       <View className="flex-row flex-wrap items-center gap-2">
+        <View onTouchStart={warmWarRoom}>
+          <Button
+            label="War Room"
+            icon="exclamationmark.shield"
+            size="compact"
+            accessibilityLabel={`Open the War Room for ${title}`}
+            onPress={() => {
+              close();
+              onOpenRoom();
+            }}
+          />
+        </View>
         <Button
-          label="War Room"
-          icon="exclamationmark.shield"
+          label="Factory"
+          icon="point.3.connected.trianglepath.dotted"
           size="compact"
-          accessibilityLabel={`Open the War Room for ${title}`}
+          accessibilityLabel={`Open ${title} in Factory`}
           onPress={() => {
             close();
-            onOpenRoom();
+            onOpenFactory();
           }}
         />
         {pinned ? (
           <DismissAlert environmentId={environmentId} taskId={taskId} title={title} />
-        ) : null}
+        ) : (
+          <RepinAlert environmentId={environmentId} taskId={taskId} title={title} />
+        )}
       </View>
     </View>
   );
@@ -370,6 +432,8 @@ function Emergency({
   const chat = taskPrimaryChat(task, environmentId, servers);
   const display = useEmergencyThreadDisplay(chat);
   const openRoom = () => navigation.navigate("CustomerWatch", { incidentId: task.id });
+  const openTask = (nodeId: string) =>
+    navigation.navigate("TaskGraph", { environmentId, nodeId, explicit: true });
   return (
     <EmergencyCard
       environmentId={environmentId}
@@ -386,8 +450,9 @@ function Emergency({
       childChats={taskEmergencyChildChats(entry, activeThreadRef, servers)}
       childrenAreTurns
       onOpen={() => (chat ? openThread(chat) : openRoom())}
-      onOpenChild={({ ref }) => (ref ? openThread(ref) : openRoom())}
+      onOpenChild={({ ref, taskId }) => (ref ? openThread(ref) : openTask(taskId))}
       onOpenRoom={openRoom}
+      onOpenFactory={() => openTask(task.id)}
       close={close}
     />
   );
@@ -407,7 +472,7 @@ function Incident({
 }) {
   const { environmentId, incident } = entry;
   const servers = useAtomValue(focusEnvironment.servers);
-  const { chat, childChats, openChat, openChildChat, openRoom } = useIncidentLinks(
+  const { chat, childChats, openChat, openChildChat, openFactory, openRoom } = useIncidentLinks(
     entry,
     activeThreadRef,
   );
@@ -444,37 +509,64 @@ function Incident({
           ) : null}
         </>
       }
+      details={<AllIncidentCustomers incident={incident} />}
       childChats={childChats}
       onOpen={openChat}
       onOpenChild={openChildChat}
       onOpenRoom={openRoom}
+      onOpenFactory={openFactory}
       close={close}
     />
   );
 }
 
+/** The only part of a group that ticks, so a countdown never re-renders the cards under it. */
+function AlarmCountdown({ alarm, className }: { alarm: AlarmTarget; className: string }) {
+  const now = useVisibleSecondClock(alarm.alarmState === "armed");
+  return (
+    <Text
+      numberOfLines={1}
+      accessibilityLabel={alarmLabel(alarm, now) ?? undefined}
+      className={className}
+    >
+      {compactAlarmLabel(alarm, now)}
+    </Text>
+  );
+}
+
+/** How many alerts an open group mounts before a person asks for more. */
+const ALERT_PAGE = 8;
+
+function MoreAlerts({ hidden, onPress }: { hidden: number; onPress: () => void }) {
+  return hidden > 0 ? (
+    <Button label={`Show ${hidden} more`} size="compact" fullWidth onPress={onPress} />
+  ) : null;
+}
+
 function AlertGroup({
-  count,
+  total,
+  summary,
   standalone,
   ringing,
-  calm: summaryCalm,
-  alarm: summaryAlarm,
-  label: summaryLabel,
   activeThreadRef,
   hasActiveChat,
+  atLeast,
   children,
 }: {
-  count: number;
+  /** Alerts with a card. The ringing chats in `standalone` come on top. */
+  total: number;
+  /** What the alerts say together. A ringing chat speaks over it. */
+  summary: HudGroupSummary;
+  /** Ringing chats that belong to no alert. */
   standalone: readonly string[];
   ringing: boolean;
-  calm: boolean;
-  alarm: AlarmTarget | undefined;
-  /** What every alert has in common, shown while no alarm is pending. */
-  label: string | null;
   activeThreadRef: ScopedThreadRef | null;
   /** The open chat belongs to an emergency in this group. */
   hasActiveChat: boolean;
-  children: (close: () => void) => ReactNode;
+  /** How many cards show whatever the page, so a ringing or open one is never folded away. */
+  atLeast: number;
+  /** The first `limit` cards. */
+  children: (close: () => void, limit: number) => ReactNode;
 }) {
   const gt = useGT();
   const openChatKey = activeThreadRef ? scopedThreadKey(activeThreadRef) : null;
@@ -482,17 +574,20 @@ function AlertGroup({
   // Folding the group by hand lasts until any other chat opens, so coming back to an emergency
   // through an ordinary chat shows it again.
   if (choice && choice.openChatKey !== openChatKey) setChoice(undefined);
+  const [page, setPage] = useState(ALERT_PAGE);
+  const limit = Math.max(page, atLeast);
+  const count = total + standalone.length;
   const isOpen =
     choice && choice.openChatKey === openChatKey ? choice.open : count === 1 || hasActiveChat;
   const list = useRef<ComponentRef<typeof ScrollView>>(null);
   const reveal = (y: number) => list.current?.scrollTo({ y: Math.max(0, y - 12), animated: false });
   // Back to the default, so a lone emergency is still in view on the way back from its chat.
   const close = () => setChoice(undefined);
-  const calm = !ringing && summaryCalm;
-  const alarm = ringing ? undefined : summaryAlarm;
-  const label = ringing ? gt`Ringing` : summaryLabel;
-  const now = useVisibleSecondClock(alarm?.alarmState === "armed");
+  const calm = !ringing && summary.calm;
+  const alarm = ringing ? undefined : summary.alarm;
+  const label = ringing ? gt`Ringing` : summary.label;
   const tone = calm ? "text-adaptive-amber-700-300" : "text-danger-foreground";
+  const status = cn("text-xs font-t3-medium tabular-nums", tone);
   return (
     <View>
       <Pressable
@@ -513,9 +608,11 @@ function AlertGroup({
         <Text numberOfLines={1} className={cn("min-w-0 flex-1 text-sm font-t3-bold", tone)}>
           {count === 1 ? gt`1 Emergency` : gt`${{ count }} Emergencies`}
         </Text>
-        {alarm || label ? (
-          <Text numberOfLines={1} className={cn("text-xs font-t3-medium tabular-nums", tone)}>
-            {alarm ? compactAlarmLabel(alarm, now) : label}
+        {alarm ? (
+          <AlarmCountdown alarm={alarm} className={status} />
+        ) : label ? (
+          <Text numberOfLines={1} className={status}>
+            {label}
           </Text>
         ) : null}
         <SymbolView
@@ -534,7 +631,8 @@ function AlertGroup({
           {standalone.map((key) => (
             <RingingThread key={key} ringKey={key} close={close} />
           ))}
-          <RevealRowContext value={reveal}>{children(close)}</RevealRowContext>
+          <RevealRowContext value={reveal}>{children(close, limit)}</RevealRowContext>
+          <MoreAlerts hidden={total - limit} onPress={() => setPage(limit + ALERT_PAGE)} />
         </ScrollView>
       ) : null}
     </View>
@@ -554,31 +652,30 @@ function Emergencies({
   const { alerts, standalone } = groupRings(entries, rings, (entry) =>
     taskThreadKeys(entry, servers),
   );
-  const { calm, alarm, phase } = emergencySummary(entries);
-  const active = entries.some((entry) =>
-    taskEmergencyHasActiveThread(entry, activeThreadRef, servers),
-  );
+  const isActive = ({ entry }: (typeof alerts)[number]) =>
+    taskEmergencyHasActiveThread(entry, activeThreadRef, servers);
   return (
     <AlertGroup
-      count={entries.length + standalone.length}
+      total={alerts.length}
+      summary={summarizeHudEmergencyGroup(entries)}
       standalone={standalone}
       ringing={rings.size > 0}
-      calm={calm}
-      alarm={alarm}
-      label={phase}
       activeThreadRef={activeThreadRef}
-      hasActiveChat={active}
+      hasActiveChat={alerts.some(isActive)}
+      atLeast={alerts.findLastIndex((alert) => alert.ringKeys.length > 0 || isActive(alert)) + 1}
     >
-      {(close) =>
-        alerts.map(({ entry, ringKeys }) => (
-          <Emergency
-            key={entry.task.id}
-            entry={entry}
-            activeThreadRef={activeThreadRef}
-            ringKeys={ringKeys}
-            close={close}
-          />
-        ))
+      {(close, limit) =>
+        alerts
+          .slice(0, limit)
+          .map(({ entry, ringKeys }) => (
+            <Emergency
+              key={entry.task.id}
+              entry={entry}
+              activeThreadRef={activeThreadRef}
+              ringKeys={ringKeys}
+              close={close}
+            />
+          ))
       }
     </AlertGroup>
   );
@@ -597,29 +694,30 @@ function Incidents({
   const { alerts, standalone } = groupRings(entries, rings, ({ environmentId, incident }) =>
     incidentThreadKeys(incident, environmentId, servers),
   );
-  const { calm, alarm, statusLabel } = incidentSummary(entries);
-  const active = entries.some((entry) => incidentHasActiveThread(entry, activeThreadRef, servers));
+  const isActive = ({ entry }: (typeof alerts)[number]) =>
+    incidentHasActiveThread(entry, activeThreadRef, servers);
   return (
     <AlertGroup
-      count={entries.length + standalone.length}
+      total={alerts.length}
+      summary={summarizeHudIncidentGroup(entries)}
       standalone={standalone}
       ringing={rings.size > 0}
-      calm={calm}
-      alarm={alarm && incidentAlarmTarget(alarm)}
-      label={statusLabel}
       activeThreadRef={activeThreadRef}
-      hasActiveChat={active}
+      hasActiveChat={alerts.some(isActive)}
+      atLeast={alerts.findLastIndex((alert) => alert.ringKeys.length > 0 || isActive(alert)) + 1}
     >
-      {(close) =>
-        alerts.map(({ entry, ringKeys }) => (
-          <Incident
-            key={entry.incident.id}
-            entry={entry}
-            activeThreadRef={activeThreadRef}
-            ringKeys={ringKeys}
-            close={close}
-          />
-        ))
+      {(close, limit) =>
+        alerts
+          .slice(0, limit)
+          .map(({ entry, ringKeys }) => (
+            <Incident
+              key={entry.incident.id}
+              entry={entry}
+              activeThreadRef={activeThreadRef}
+              ringKeys={ringKeys}
+              close={close}
+            />
+          ))
       }
     </AlertGroup>
   );
@@ -647,11 +745,14 @@ function MessAlert({
   const amber = kind === "release_paused";
   const tint = amber ? "accent-adaptive-amber-700-300" : "accent-danger-foreground";
   const title = `${landmark(task)} · ${messKindName[kind]}`;
-  const preview = summary?.trim() || blastRadius?.trim();
+  const broke = summary?.trim();
+  const reach = blastRadius?.trim();
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={[title, preview].filter(Boolean).join(". ")}
+      accessibilityLabel={[title, broke, reach && `Blast radius: ${reach}`]
+        .filter(Boolean)
+        .join(". ")}
       accessibilityHint="Opens the task’s chat"
       className={cn(
         "min-h-[44px] flex-row items-center gap-2 px-3 py-1.5 active:opacity-60",
@@ -679,9 +780,14 @@ function MessAlert({
         >
           {title}
         </Text>
-        {preview ? (
+        {broke ? (
           <Text numberOfLines={2} className="text-xs">
-            {preview}
+            {broke}
+          </Text>
+        ) : null}
+        {reach ? (
+          <Text numberOfLines={2} className="text-xs text-foreground-muted">
+            {`Blast radius: ${reach}`}
           </Text>
         ) : null}
       </View>
@@ -693,6 +799,7 @@ function MessAlert({
 /** Broken work and stalled rollouts: one alert opens directly, several fold into a group. */
 function MessStrip({ alerts }: { alerts: readonly FleetMessAlert[] }) {
   const [expanded, setExpanded] = useState(false);
+  const [limit, setLimit] = useState(ALERT_PAGE);
   const [first] = alerts;
   if (!first) return null;
   if (alerts.length === 1) return <MessAlert alert={first} />;
@@ -730,9 +837,10 @@ function MessStrip({ alerts }: { alerts: readonly FleetMessAlert[] }) {
       </Pressable>
       {expanded ? (
         <ScrollView className="max-h-64" nestedScrollEnabled>
-          {alerts.map((alert) => (
+          {alerts.slice(0, limit).map((alert) => (
             <MessAlert key={alert.task.id} row alert={alert} onOpen={() => setExpanded(false)} />
           ))}
+          <MoreAlerts hidden={alerts.length - limit} onPress={() => setLimit(limit + ALERT_PAGE)} />
         </ScrollView>
       ) : null}
     </View>
@@ -824,6 +932,16 @@ export function FactoryHud({
   const messes = fleetMessReports(servers);
   const [showOverrides, setShowOverrides] = useState(false);
   if (showOverrides && !overrides.length) setShowOverrides(false);
+  useWarmLineupThreads(
+    [
+      ...(incidents ?? []).map(({ incident, environmentId }) =>
+        incidentPrimaryChat(incident, environmentId, servers),
+      ),
+      ...emergencies.map(({ task, environmentId }) =>
+        taskPrimaryChat(task, environmentId, servers),
+      ),
+    ].flatMap((chat) => chat ?? []),
+  );
   if (!hasIncidents && !hasEmergencies && !overrides.length && !messes.length) return null;
   const approval = gt`Founder override`;
   return (

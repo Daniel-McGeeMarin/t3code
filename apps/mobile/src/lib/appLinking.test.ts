@@ -14,12 +14,8 @@ import {
 } from "./appLinking";
 
 describe("shouldHandleAppLink", () => {
-  it.each(["t3code://"])("ignores scheme-only URL %s", (url) => {
-    expect(shouldHandleAppLink(url, true)).toBe(false);
-  });
-
-  it.each(["t3code://threads/env-1/thread-1", "t3code://pair?pairingUrl=x"])(
-    "handles path-bearing URL %s",
+  it.each(["t3code://", "t3code://threads/env-1/thread-1", "t3code://pair?pairingUrl=x"])(
+    "handles app URL %s",
     (url) => {
       expect(shouldHandleAppLink(url, true)).toBe(true);
     },

@@ -12,7 +12,7 @@ export function shouldHandleAppLink(url: string, cloudConfigured: boolean): bool
   return (
     !route.includes("://expo-development-client") &&
     !route.includes("://expo-sharing") &&
-    !/^t3code(-dev|-preview)?:\/*$/.test(url) &&
+    !/^t3code(?:-dev|-preview)?:\/?$/.test(route) &&
     (cloudConfigured || !CLOUD_ONLY_LINK_PATH.test(route))
   );
 }
@@ -54,19 +54,23 @@ export async function consumeInitialAppURL(input: {
 const CLOUD_ONLY_LINK_PATH =
   /^[a-z][\w+.-]*:\/*(?:[^/]*\/--\/)?(?:connect-onboarding|settings\/(?:auth|waitlist))\/*$/i;
 
-/** Converts the cached Android notification URL to an app-relative thread path. */
+/**
+ * Converts the cached Android notification URL to an app-relative path: a thread, or the list for
+ * a grouped notification, whose `/` arrives as a bare `t3code://`.
+ */
 export function takeCachedAndroidNotificationPath(
   linking: { getLinkingURL(): string | null; clearInitialURL(): void },
   receivedURL?: string,
 ): string | undefined {
   const url = linking.getLinkingURL();
   if (!url || (receivedURL !== undefined && receivedURL !== url)) return undefined;
-  const path = /^t3code(?:-dev|-preview)?:\/\/(threads\/[^/?#]+\/[^/?#]+)$/.exec(url)?.[1];
+  const path = /^t3code(?:-dev|-preview)?:\/\/(?:\/*|(threads\/[^/?#]+\/[^/?#]+))$/.exec(url);
   if (!path) return undefined;
+  const thread = path[1];
   linking.clearInitialURL();
   try {
-    decodeURI(path);
-    return `/${path}`;
+    if (thread) decodeURI(thread);
+    return `/${thread ?? ""}`;
   } catch {
     return undefined;
   }

@@ -1,8 +1,9 @@
 import { StackActions, useNavigation, useRoute, type Route } from "@react-navigation/native";
 import { use } from "react";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 
 import { linkedThreadStep } from "../../lib/android-workspace-navigation";
+import { startOpeningEnvironmentThread } from "../../state/threads";
 import { linkedThreadRouteParams } from "./linkedThreadRoute";
 import {
   ThreadInspectorNavigationContext,
@@ -10,18 +11,27 @@ import {
   useOpenThreadInspector,
 } from "./thread-inspector-navigation";
 
+/** Opens a chat this client reads directly. Its messages start loading before navigation commits. */
 export function useOpenLinkedThread() {
   const navigation = useNavigation();
   const route = useRoute<Route<string, { environmentId?: string; threadId?: string }>>();
   const openInspector = useOpenThreadInspector();
   const openInInspector = use(ThreadInspectorNavigationContext);
   return (target: { readonly environmentId: string; readonly threadId: string }) => {
+    const startOpening = () =>
+      startOpeningEnvironmentThread(
+        EnvironmentId.make(target.environmentId),
+        ThreadId.make(target.threadId),
+      );
     if (openInInspector) {
+      startOpening();
       openInInspector({ type: "thread", ...target });
       return;
     }
     const state = navigation.getState();
     const step = state ? linkedThreadStep(state, target) : "push";
+    if (step === "stay") return;
+    startOpening();
     if (
       step === "push" &&
       route.name === "Thread" &&
@@ -34,7 +44,7 @@ export function useOpenLinkedThread() {
     )
       return;
     if (step === "pop") navigation.dispatch(StackActions.pop());
-    else if (step === "push") navigation.dispatch(StackActions.push("Thread", target));
+    else navigation.dispatch(StackActions.push("Thread", target));
   };
 }
 

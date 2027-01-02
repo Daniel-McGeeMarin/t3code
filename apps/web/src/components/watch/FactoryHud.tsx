@@ -7,7 +7,6 @@ import {
   alarmLabel,
   cleanEmergencyTitle,
   compactAlarmLabel,
-  emergencySummary,
   fleetHudEmergencies,
   fleetHudIncidents,
   fleetMessReports,
@@ -16,14 +15,12 @@ import {
   groupRings,
   hasFactoryIncidentFeed,
   incidentAlarmLabel,
-  incidentAlarmTarget,
   incidentAffectedCustomersSummary,
   incidentChildChats,
   incidentHasActiveThread,
   incidentPrimaryChat,
   incidentLeadFixMeta,
   incidentLivePhase,
-  incidentSummary,
   incidentThreadKeys,
   taskEmergencyChildChats,
   taskEmergencyHasActiveThread,
@@ -38,6 +35,9 @@ import {
   type FleetHudIncident,
   type FleetMessAlert,
   type IncidentChildChat,
+  summarizeHudEmergencyGroup,
+  summarizeHudIncidentGroup,
+  type HudGroupSummary,
 } from "@t3tools/client-runtime/state/factory-board";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import { landmark } from "@t3tools/client-runtime/state/task-graph";
@@ -661,9 +661,6 @@ function Countdown({ alarm }: { alarm: Alarm }) {
   );
 }
 
-/** The header speaks for the pinned alerts. A dismissed one is only here for its open chat. */
-const dismissedSummary = { calm: true, alarm: undefined, label: "Dismissed" };
-
 function AlertGroup({
   count,
   activeThreadRef,
@@ -678,7 +675,7 @@ function AlertGroup({
   /** Whether one of these alerts owns the open chat. */
   ownsActiveChat: boolean;
   /** What the alerts say together. A ringing chat speaks over it. */
-  summary: { calm: boolean; alarm: Alarm | undefined; label: string | null };
+  summary: HudGroupSummary;
   /** Ringing chats that belong to no alert. */
   standalone: readonly string[];
   ringing: boolean;
@@ -757,8 +754,6 @@ function Emergencies({
   const { alerts, standalone } = groupRings(entries, rings, (entry) =>
     taskThreadKeys(entry, servers),
   );
-  const pinned = entries.filter((entry) => entry.pinned);
-  const { calm, alarm, phase } = emergencySummary(pinned);
   const ownsActiveChat = entries.some((entry) =>
     taskEmergencyHasActiveThread(entry, activeThreadRef, servers),
   );
@@ -767,7 +762,7 @@ function Emergencies({
       count={entries.length + standalone.length}
       activeThreadRef={activeThreadRef}
       ownsActiveChat={ownsActiveChat}
-      summary={pinned.length ? { calm, alarm, label: phase } : dismissedSummary}
+      summary={summarizeHudEmergencyGroup(entries)}
       standalone={standalone}
       ringing={rings.size > 0}
     >
@@ -796,8 +791,6 @@ function Incidents({
   const { alerts, standalone } = groupRings(entries, rings, ({ environmentId, incident }) =>
     incidentThreadKeys(incident, environmentId, servers),
   );
-  const pinned = entries.filter((entry) => entry.pinned);
-  const { calm, alarm, statusLabel } = incidentSummary(pinned);
   const ownsActiveChat = entries.some((entry) =>
     incidentHasActiveThread(entry, activeThreadRef, servers),
   );
@@ -806,11 +799,7 @@ function Incidents({
       count={entries.length + standalone.length}
       activeThreadRef={activeThreadRef}
       ownsActiveChat={ownsActiveChat}
-      summary={
-        pinned.length
-          ? { calm, alarm: alarm && incidentAlarmTarget(alarm), label: statusLabel }
-          : dismissedSummary
-      }
+      summary={summarizeHudIncidentGroup(entries)}
       standalone={standalone}
       ringing={rings.size > 0}
     >

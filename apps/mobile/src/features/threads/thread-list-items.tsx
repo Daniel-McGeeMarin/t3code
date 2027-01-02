@@ -22,6 +22,8 @@ import {
 import { ThreadRing } from "./ThreadRing";
 import { RowPressable } from "../../components/ui/RowPressable";
 import { FactoryTaskSheet, TurnProgress } from "./FactoryTurns";
+import { taskRing } from "@t3tools/client-runtime/state/factory-board";
+import * as Atom from "effect/reactivity/Atom";
 import { betweenTurns, currentChat, runLabel } from "./factoryRun";
 import { useEmergencyThreadTitle } from "./useEmergencyThreadTitle";
 import { useFactoryRun } from "./useFactoryRun";
@@ -31,7 +33,16 @@ import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
 import { threadArrangementOpenAtom } from "../../state/thread-order";
-import { staleThreadRowEnvironmentIdsAtom, threadEnvironment } from "../../state/threads";
+import {
+  environmentThreadShells,
+  staleThreadRowEnvironmentIdsAtom,
+  threadEnvironment,
+} from "../../state/threads";
+import {
+  cancelThreadIntentPrefetch,
+  scheduleThreadIntentPrefetch,
+} from "../../state/threadPrefetch";
+import { ThreadPrDemandContext } from "../../state/thread-pr-demand";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 import type { ThreadMoveDestination } from "./threadOrder";
@@ -49,13 +60,17 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind, ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ThreadIssueLink } from "@t3tools/contracts/issue";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
-import { toServerClock } from "@t3tools/client-runtime/clock";
+import { minuteTick, toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { issueChoiceLabels } from "@t3tools/client-runtime/issue-presentation";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canMarkThreadUnread } from "@t3tools/client-runtime/state/thread-selection";
-import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
+import {
+  canSnooze,
+  snoozeWakeLabel,
+  type SnoozePreset,
+} from "@t3tools/client-runtime/state/thread-settled";
 import { shouldRecedeThreadListRow } from "@t3tools/client-runtime/state/thread-status";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import type { MenuAction } from "@react-native-menu/menu";
@@ -73,10 +88,12 @@ import {
 } from "gt-react-native";
 import {
   memo,
+  use,
   useCallback,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentProps,
   type ReactNode,
 } from "react";
@@ -180,6 +197,7 @@ import {
   type FactoryRowState,
   type ThreadListFocusFooter,
   threadListRowAccessibilityLabel,
+  threadListRowLabels,
   threadListShowMoreAccessibilityLabel,
 } from "./threadList";
 import { ThreadFocusFooter, useFocusBriefSummary } from "./ThreadFocusFooter";
@@ -332,6 +350,19 @@ function ThreadListDuration(props: {
         {formatWorkingDurationLabel(shownMs, messages)}
       </RNText>
     </>
+  );
+}
+
+const holdLabel = () => () => undefined;
+
+/** A label that depends on the time. Its row draws again only in the minute the text changes. */
+function useMinuteLabel(read: (now: string) => string, live = true): string {
+  const paneShown = use(ThreadPrDemandContext);
+  const snapshot = () => read(new Date().toISOString());
+  return useSyncExternalStore(
+    live && paneShown ? minuteTick.subscribe : holdLabel,
+    snapshot,
+    snapshot,
   );
 }
 
@@ -850,6 +881,11 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
   const gt = useGT();
   const m = useMessages();
   const { heading } = props;
+  const sharedWakeLabelText = useMinuteLabel((now) =>
+    heading.sharedWakeAt !== null && props.sharedWakeLabelText !== undefined
+      ? snoozeWakeLabel(heading.sharedWakeAt, { now: threadListMinute(now) }, m)
+      : "",
+  );
   const navigation = useNavigation();
   const { projectIconSize } = useThreadRowMetrics();
   const [customSnoozeOpen, setCustomSnoozeOpen] = useState(false);
@@ -990,7 +1026,7 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
         other: part`${{ shown: countLabel }} threads`,
       },
     )}`,
-    ...(props.sharedWakeLabelText ? [props.sharedWakeLabelText] : []),
+    ...(sharedWakeLabelText ? [sharedWakeLabelText] : []),
     ...(heading.pullRequestCount > 0 ? [gt`Pull requests: ${{ count: pullRequestLabel }}`] : []),
   ].join(", ");
   return (
@@ -1053,7 +1089,7 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
           {heading.dot ? (
             <View className={cn("h-1.5 w-1.5 rounded-full", FOLDER_DOT_CLASS_NAME[heading.dot])} />
           ) : null}
-          {props.sharedWakeLabelText ? (
+          {sharedWakeLabelText ? (
             <View className="shrink-0 flex-row items-center gap-1">
               <SymbolView
                 name="clock"
@@ -1062,7 +1098,7 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
                 type="monochrome"
               />
               <Text className="text-xs text-adaptive-sky-600-400" numberOfLines={1}>
-                {props.sharedWakeLabelText}
+                {sharedWakeLabelText}
               </Text>
             </View>
           ) : null}
@@ -1191,6 +1227,8 @@ export function renderThreadListProjectFolderRow(input: {
 export const ThreadListShowMoreRow = memo(function ThreadListShowMoreRow(props: {
   readonly pane?: "screen" | "sidebar";
   readonly hiddenCount: number;
+  /** Rows a press adds when this ends Active or a search. Unset, the row ends Settled. */
+  readonly pageCount?: number;
   /** Older settled threads are loading, or their last read failed. */
   readonly state?: "loading" | "failed";
   readonly onPress: () => void;
@@ -1198,7 +1236,10 @@ export const ThreadListShowMoreRow = memo(function ThreadListShowMoreRow(props: 
   const gt = useGT();
   const messages = useMessages();
   const sidebarPane = props.pane === "sidebar";
-  const nextPageCount = Math.min(props.hiddenCount, THREAD_LIST_SETTLED_PAGE_COUNT);
+  const nextPageCount = Math.min(
+    props.hiddenCount,
+    props.pageCount ?? THREAD_LIST_SETTLED_PAGE_COUNT,
+  );
   const label =
     props.state === "loading"
       ? gt({ context: "older threads are loading" })`Loading`
@@ -1215,7 +1256,7 @@ export const ThreadListShowMoreRow = memo(function ThreadListShowMoreRow(props: 
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={
-        props.state === undefined
+        props.state === undefined && props.pageCount === undefined
           ? threadListShowMoreAccessibilityLabel(props.hiddenCount, messages)
           : label
       }
@@ -1518,6 +1559,7 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
 }, rowPropsEqual);
 
 /** A 44pt target around a 24pt row control: tall, and only as wide as the gap to its neighbour. */
+const noRings = Atom.make<ReadonlyMap<string, string>>(new Map());
 const ROW_CONTROL_HIT_SLOP = { top: 12, bottom: 12, left: 6, right: 6 } as const;
 
 export const ThreadListRow = memo(function ThreadListRow(props: {
@@ -1533,8 +1575,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly pinned?: boolean;
   readonly highPriority?: boolean;
   readonly wokeAt: string | null;
+  /** Set when the row shows its own wake time. The row keeps the text current. */
   readonly snoozeWakeLabelText?: string;
+  /** The row's time when the list was built. The row keeps it current unless `timeFixed`. */
   readonly timeLabel: string;
+  /** `timeLabel` is a word such as Waiting, not a time. */
+  readonly timeFixed?: boolean;
+  /** The deadline a Factory row counts down to in place of its time. */
+  readonly countdownAt?: string | undefined;
   readonly receded?: boolean | undefined;
   /** The thread waits on something outside it, so a finished turn is not Done. */
   readonly focusWaiting?: boolean | undefined;
@@ -1589,6 +1637,12 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly onRenameThread: (thread: EnvironmentThreadShell) => void;
   readonly onRegenerateThreadTitle: (thread: EnvironmentThreadShell) => void;
   readonly onSettleThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
+  /** Marks a Factory row's task done. Its server is null while this device has not read the task. */
+  readonly onCompleteTask?: (
+    nodeId: string,
+    environmentId: EnvironmentId | null,
+    expectedRevision?: number,
+  ) => Promise<boolean>;
   readonly onSnoozeThread: (thread: EnvironmentThreadShell, snoozedUntil: string) => void;
   readonly onUnsnoozeThread: (thread: EnvironmentThreadShell) => void;
   readonly onUnsettleThread: (thread: EnvironmentThreadShell) => void;
@@ -1641,6 +1695,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     onRegenerateThreadTitle,
     onNewThreadOnBranch,
     onSettleThread,
+    onCompleteTask,
     onSnoozeThread,
     onUnsnoozeThread,
     onUnsettleThread,
@@ -1684,14 +1739,19 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   );
   const title = emergencyTitle ?? thread.title;
   const [inspecting, setInspecting] = useState<string | null>(null);
+  const workChat = run && currentChat(run.task, run.environmentId);
+  // Any chat of the task can ring for it, not only the one the row lists.
+  const ringAt =
+    useAtomValue(run ? environmentThreadShells.ringsAtom : noRings, (rings) =>
+      run ? taskRing(rings, run.task, run.environmentId) : undefined,
+    ) ?? thread.ring?.triggeredAt;
   const selectThread = () => {
-    const current = run && currentChat(run.task, run.environmentId);
     if (
-      current &&
+      workChat &&
       props.onOpenTurn &&
-      (current.threadId !== thread.id || current.environmentId !== thread.environmentId)
+      (workChat.threadId !== thread.id || workChat.environmentId !== thread.environmentId)
     )
-      return props.onOpenTurn(current);
+      return props.onOpenTurn(workChat);
     onSelectThread(thread);
   };
   const { providerStack, providerIconUrl } = useMemo(() => {
@@ -1787,8 +1847,21 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const syncDimmed = props.receded === true || (syncing && status === "ready" && !pendingSync);
   const isRegeneratingTitle = thread.titleRegeneration != null;
   const pendingLabel = gt({ context: "thread waiting to sync with its environment" })`Pending`;
-  const timeLabel = pendingSync ? pendingLabel : props.timeLabel;
-  const { snoozeWakeLabelText } = props;
+  const showsWake = props.snoozeWakeLabelText !== undefined;
+  const fixedTime = props.preview === true || props.timeFixed === true;
+  const { wokeAt, countdownAt } = props;
+  const liveTimeLabel = useMinuteLabel((now) => {
+    if (fixedTime) return showsWake ? (props.snoozeWakeLabelText ?? "") : props.timeLabel;
+    const row = { thread, variant, snoozed: snoozedRow, wokeAt, countdownAt };
+    const labels = threadListRowLabels(row, { now, showsWake }, m);
+    return labels.snoozeWakeLabelText ?? labels.timeLabel;
+  }, !fixedTime);
+  const timeLabel = pendingSync
+    ? pendingLabel
+    : showsWake && !countdownAt
+      ? props.timeLabel
+      : liveTimeLabel;
+  const snoozeWakeLabelText = showsWake ? liveTimeLabel : undefined;
   const liveHostPressure = useThreadHostPressureNote(thread.environmentId, thread.id);
   const hostPressure = props.preview ? null : liveHostPressure;
   const firstIssue = thread.issues?.[0];
@@ -1908,11 +1981,33 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     () => onRegenerateThreadTitle(thread),
     [onRegenerateThreadTitle, thread],
   );
+  // Settling only the chat would leave its task open, so an open Factory task is finished itself.
+  const openTaskId =
+    factory && !factory.taskDone && onCompleteTask && rosterKey?.startsWith("node:")
+      ? rosterKey.slice(5)
+      : null;
+  const taskEnvironmentId = run?.environmentId ?? null;
+  const taskRevision = typeof run?.task.revision === "number" ? run.task.revision : undefined;
+  const taskDonePendingRevision = openTaskId !== null && taskRevision === undefined;
+  const canCompleteRow = props.settlementSupported && !taskDonePendingRevision;
   const handleSettle = useCallback(async () => {
-    const settled = await onSettleThread(thread);
+    if (taskDonePendingRevision) return false;
+    const settled = await (openTaskId !== null && onCompleteTask
+      ? onCompleteTask(openTaskId, taskEnvironmentId, taskRevision)
+      : onSettleThread(thread));
     if (settled && unlockKey) onRosterAction?.(unlockKey, "remove");
     return settled;
-  }, [onRosterAction, onSettleThread, thread, unlockKey]);
+  }, [
+    onCompleteTask,
+    onRosterAction,
+    onSettleThread,
+    openTaskId,
+    taskDonePendingRevision,
+    taskEnvironmentId,
+    taskRevision,
+    thread,
+    unlockKey,
+  ]);
   const handleRosterAction = useCallback(() => {
     if (rosterKey && props.rosterAction) onRosterAction?.(rosterKey, props.rosterAction);
   }, [onRosterAction, props.rosterAction, rosterKey]);
@@ -1967,7 +2062,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const snoozeGateNow = new Date(snoozeGateNowMs).toISOString();
   const swipeActions = resolveThreadListSwipeActions({
     variant,
-    settlementSupported: props.settlementSupported,
+    settlementSupported: canCompleteRow,
     snoozeSupported: props.snoozeSupported,
     snoozable: canSnooze(thread, { now: snoozeGateNow }),
     snoozed: snoozedRow,
@@ -2277,7 +2372,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         m,
       );
     }
-    if (!props.settlementSupported) {
+    if (!canCompleteRow) {
       return layoutThreadListRowMenuActions(
         {
           ...shared,
@@ -2342,7 +2437,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     canUnsettle,
     factoryRow,
     pinMenuItems,
-    props.settlementSupported,
+    canCompleteRow,
     reorderMenuItems,
     secondaryMetaItems,
     snoozePresetActions,
@@ -2930,7 +3025,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   );
 
   const selectionHint = multiSelected ? gt`Deselects this thread.` : gt`Selects this thread.`;
-  const footerReadOnly = props.receded === true || !canOperateThread;
+  const footerReadOnly = props.receded === true || !canOperateThread || taskDonePendingRevision;
   const approveLabel = gt({
     context: "button: approve the review and finish this Factory chat",
   })`Approve & done`;
@@ -2960,13 +3055,15 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     ) : null;
   // Without a swipeable, Pressable treats a drag across the row as a tap.
   const pressStartX = useRef<number | null>(null);
+  const pressTarget = workChat ?? { environmentId: thread.environmentId, threadId: thread.id };
+  const warmsOnPress = !props.preview && !selectionMode && !selected;
   const rowPress = (close: () => void) => ({
-    onPressIn:
-      primaryAction === null
-        ? (event: GestureResponderEvent) => {
-            pressStartX.current = event.nativeEvent.pageX;
-          }
-        : undefined,
+    onPressIn: (event: GestureResponderEvent) => {
+      if (primaryAction === null) pressStartX.current = event.nativeEvent.pageX;
+      if (warmsOnPress) scheduleThreadIntentPrefetch(pressTarget);
+    },
+    // Lifting, scrolling and swiping all end the press.
+    onPressOut: () => cancelThreadIntentPrefetch(pressTarget),
     onPress: (event: GestureResponderEvent) => {
       if (
         primaryAction === null &&
@@ -3262,7 +3359,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     return (
       <View style={swipeContainerStyle}>
         {rowContent(() => {}, selectionMode ? undefined : rowAccessibility())}
-        {thread.ring ? <ThreadRing key={thread.ring.triggeredAt} /> : null}
+        {ringAt ? <ThreadRing key={ringAt} /> : null}
         {sheet}
       </View>
     );
@@ -3319,7 +3416,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           {withMenu}
         </ThreadSwipeable>
       )}
-      {thread.ring ? <ThreadRing key={thread.ring.triggeredAt} /> : null}
+      {ringAt ? <ThreadRing key={ringAt} /> : null}
     </View>
   );
 }, rowPropsEqual);

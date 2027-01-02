@@ -4,7 +4,11 @@ import {
   androidWorkspaceTabNavigationState,
   type AndroidWorkspaceNavigationTab,
 } from "../features/layout/workspace/android-workspace-tabs";
-import { linkedThreadStep, returnToAndroidWorkspaceList } from "./android-workspace-navigation";
+import {
+  androidWorkspaceDestinationAnimation,
+  linkedThreadStep,
+  returnToAndroidWorkspaceList,
+} from "./android-workspace-navigation";
 import type { RootStackResetAction } from "./root-stack-reset";
 
 const require = NodeModule.createRequire(import.meta.url);
@@ -155,6 +159,28 @@ describe("Android workspace navigation", () => {
     const backInParent = open(inChild, thread.params);
     expect(backInParent.routes).toEqual(parent.routes);
     expect(backInParent.index).toBe(parent.index);
+  });
+});
+
+describe("Android split view", () => {
+  it("keeps the chat beside the list when Chats is pressed, and drops it on a phone", () => {
+    const state = withThread();
+    expect(androidWorkspaceTabNavigationState(state, "threads", true).routes).toEqual(state.routes);
+    expect(androidWorkspaceTabNavigationState(state, "threads", false).routes).toEqual([
+      state.routes[0],
+    ]);
+    // The pull request is what the detail column shows, so Chats opens on its list.
+    expect(
+      androidWorkspaceTabNavigationState(legacyHistory(), "threads", true).routes,
+    ).toHaveLength(1);
+  });
+
+  it("swaps Factory and the War Room in place like a chat", () => {
+    for (const name of ["Thread", "TaskGraph", "CustomerWatch"]) {
+      const route = { key: name, name };
+      expect(androidWorkspaceDestinationAnimation(route, [route], true)).toBe("none");
+      expect(androidWorkspaceDestinationAnimation(route, [route], false)).toBeUndefined();
+    }
   });
 });
 

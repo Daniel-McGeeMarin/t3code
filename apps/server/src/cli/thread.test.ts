@@ -2,6 +2,7 @@
 import * as NodeFSP from "node:fs/promises";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -19,9 +20,17 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
 import * as Command from "effect/cli/Command";
+import * as HttpServer from "effect/http/HttpServer";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as NetAddress from "effect/net/NetAddress";
 import { vi } from "vite-plus/test";
 
 import type { McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
+import type {
+  ArchiveStaleThreadsInput,
+  StaleThreadArchivalReport,
+} from "../orchestration-v2/staleThreadArchivalSchema.ts";
 import {
   makePersistedServerRuntimeState,
   persistServerRuntimeState,
@@ -33,6 +42,7 @@ import {
   threadCommand,
   ThreadToolSessionConnector,
   type ThreadTools,
+  ThreadUsageError,
   waitForRun,
 } from "./thread.ts";
 
@@ -1233,4 +1243,107 @@ it.live("resolves a path inside a git worktree of the project's repository to th
     yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
     assert.deepStrictEqual(yield* resolveFrom([sample], path.join(worktree, "pkg")), sample);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("archive-stale only reports until --apply, then repeats until nothing is left", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-archive-" });
+    const requests: ArchiveStaleThreadsInput[] = [];
+    let left = 1_200;
+    const server = yield* HttpServer.HttpServer;
+    yield* server.serve(
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const input = (yield* request.json) as ArchiveStaleThreadsInput;
+        requests.push(input);
+        const archivedCount = input.dryRun ? 0 : Math.min(left, input.limit ?? left);
+        const report: StaleThreadArchivalReport = {
+          dryRun: input.dryRun,
+          scannedCount: left + 10,
+          eligibleCount: left,
+          archivedCount,
+          failedCount: 0,
+          skippedProtectedCount: 10,
+          breakdownByCategory: {
+            settledNormal: left,
+            settledChild: 0,
+            factoryTurn: 0,
+            activeIdle: 0,
+          },
+          preservedByReason: {
+            recent: 0,
+            categoryOff: 0,
+            running: 10,
+            waiting: 0,
+            marked: 0,
+            factory: 0,
+            openPullRequest: 0,
+            lineage: 0,
+          },
+          factoryProtectionComplete: true,
+          sampleEligible: [],
+        };
+        left -= archivedCount;
+        return HttpServerResponse.jsonUnsafe(report);
+      }),
+    );
+    if (!NetAddress.isInetAddress(server.address)) return yield* Effect.die("No HTTP listener");
+    yield* persistServerRuntimeState({
+      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: server.address.port,
+      }),
+    });
+    const archiveStale = (...args: ReadonlyArray<string>) =>
+      Command.runWith(threadCommand, { version: "0.0.0" })([
+        "archive-stale",
+        "--base-dir",
+        baseDir,
+        ...args,
+      ]);
+
+    yield* archiveStale("--active-days", "0");
+    assert.deepInclude(requests, {
+      dryRun: true,
+      settledOlderThanDays: 3,
+      factoryTurnOlderThanDays: 2,
+      activeOlderThanDays: null,
+      limit: 500,
+    });
+    assert.lengthOf(requests, 1);
+    assert.include(String((yield* TestConsole.logLines).at(-1)), "Dry run: nothing was archived.");
+
+    yield* archiveStale("--apply", "--json", "--limit", "700");
+    assert.deepStrictEqual(
+      requests.slice(1).map(({ dryRun, limit }) => [dryRun, limit]),
+      [
+        [false, 500],
+        [false, 200],
+      ],
+    );
+    assert.deepInclude(JSON.parse(String((yield* TestConsole.logLines).at(-1))), {
+      eligibleCount: 1_200,
+      archivedCount: 700,
+    });
+
+    yield* archiveStale("--apply", "--json");
+    assert.strictEqual(left, 0);
+
+    const both = yield* Effect.flip(archiveStale("--apply", "--dry-run"));
+    assert.instanceOf(both, ThreadUsageError);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        NodeHttpServer.layerTest,
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+      ),
+    ),
+  ),
 );

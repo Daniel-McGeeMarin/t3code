@@ -1,13 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { hasFactoryRoom } from "@t3tools/client-runtime/state/factory-board";
-import type { FocusServer } from "@t3tools/client-runtime/state/focus";
-import {
-  findWatchItem,
-  groupWatchByPhase,
-  selectCustomerWatchHistory,
-  selectWatchCoverage,
-} from "@t3tools/client-runtime/state/war-room";
+import { findWatchItem, getCachedWatchBoard } from "@t3tools/client-runtime/state/war-room";
 import { T, useGT } from "gt-react";
 import { XIcon } from "lucide-react";
 import { useState } from "react";
@@ -33,28 +27,6 @@ import {
 import { toggleWarRoom } from "./watch/navigation";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 
-function watchBoard(servers: readonly FocusServer[]) {
-  const all = selectCustomerWatchHistory(servers);
-  return {
-    all,
-    groups: groupWatchByPhase(all),
-    coverage: selectWatchCoverage(servers),
-    factory: hasFactoryRoom(servers),
-    loading: servers.some((s) => s.status === "loading"),
-    fresh: servers.some((s) => s.status === "live" && s.board?.sources.pager.status === "fresh"),
-  };
-}
-const watchBoardCache = new WeakMap<readonly FocusServer[], ReturnType<typeof watchBoard>>();
-
-/** Built once for each answer from the servers, so the minute tick and a reopened page reuse it. */
-function readWatchBoard(servers: readonly FocusServer[]) {
-  const cached = watchBoardCache.get(servers);
-  if (cached) return cached;
-  const built = watchBoard(servers);
-  watchBoardCache.set(servers, built);
-  return built;
-}
-
 /**
  * The War Room. With the Factory connected it is the incident command page. Without
  * it, every incident sits on a rail beside one incident on the workbench, and narrow,
@@ -70,14 +42,24 @@ export function CustomerWatchPage() {
   const servers = useAtomValue(focusEnvironment.servers);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const shortcut = shortcutLabelForCommand(keybindings, "warRoom.toggle");
-  const { all, groups, coverage, factory, loading, fresh } = readWatchBoard(servers);
-  const open = all.length - groups.closed.length;
+  const {
+    history: all,
+    active,
+    groups,
+    coverage,
+    counts,
+    freshness,
+    loading,
+  } = getCachedWatchBoard(servers);
+  const factory = hasFactoryRoom(servers);
+  const fresh = freshness === "live";
+  const { open } = counts;
   const [filter, setFilter] = useState<WarRoomFilter>("open");
   const [closedOverride, setClosedOverride] = useState<boolean | null>(null);
   // A link to a merged duplicate lands on the incident that absorbed it.
   const linked = incident ? findWatchItem(all, incident) : undefined;
   // With room for both panes the workbench is never empty while anything is open.
-  const shown = linked ?? (incident ? undefined : all.find((item) => item.phase !== "closed"));
+  const shown = linked ?? (incident ? undefined : active[0]);
   // Closed incidents stay out of the way while anything is open, unless one was asked for.
   const closedExpanded = closedOverride ?? (open === 0 || shown?.phase === "closed");
   const select = (id: string) =>
@@ -90,13 +72,6 @@ export function CustomerWatchPage() {
     });
   const back = () =>
     void navigate({ to: "/customer-watch", search: {}, replace: true, state: true });
-  const counts: Record<WarRoomFilter, number> = {
-    open,
-    active_fire: groups.active_fire.length,
-    on_guard: groups.on_guard.length,
-    mitigated: groups.mitigated.length,
-    closed: groups.closed.length,
-  };
   const filters = (className: string) => (
     <WarRoomFilters value={filter} counts={counts} onChange={setFilter} className={className} />
   );

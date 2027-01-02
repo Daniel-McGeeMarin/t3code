@@ -343,6 +343,8 @@ export const make = Effect.gen(function* () {
     readonly generation: number;
     readonly expiresAt: number;
     readonly synthetic: boolean;
+    /** Every open incident Factory knows about is in it. */
+    readonly complete: boolean;
     readonly value: UnifiedIncidentFeed;
   }
   const incidentsCache = new Map<string, CachedIncidentEntry>();
@@ -394,6 +396,12 @@ export const make = Effect.gen(function* () {
 
   const clearAll = dependencyGraph.clear.pipe(Effect.andThen(clearAuxCaches));
 
+  // Past its TTL an entry is served only because no newer read succeeded, so it is no longer live.
+  const servedIncidents = ({ value, expiresAt }: CachedIncidentEntry, now: number) =>
+    now < expiresAt || value.production.stale
+      ? value
+      : { ...value, production: { ...value.production, stale: true } };
+
   const fetchIncidents = Effect.fnUntraced(function* (
     key: string,
     params?: { recentHours?: number; limit?: number },
@@ -422,11 +430,13 @@ export const make = Effect.gen(function* () {
         const skipUpstream = startedAt < incidentsUpstreamBackoffUntil;
         if (skipUpstream && hasFreshComplete) {
           if (incidentsInflight.get(key) === flight) incidentsInflight.delete(key);
-          yield* Deferred.succeed(deferred, previousEntry.value);
-          return previousEntry.value;
+          const served = servedIncidents(previousEntry, startedAt);
+          yield* Deferred.succeed(deferred, served);
+          return served;
         }
         const allowFallback = !hasFreshComplete && Boolean(cachedSnap?.factory);
         let usedFallback = skipUpstream && allowFallback;
+        let hasGap = false;
         const exit = yield* Effect.exit(
           restore(
             FactoryProjection.readUnifiedIncidents(factory.client, environmentId, {
@@ -441,6 +451,9 @@ export const make = Effect.gen(function* () {
               },
               onUpstreamSuccess: () => {
                 incidentsUpstreamBackoffUntil = -Infinity;
+              },
+              onGap: () => {
+                hasGap = true;
               },
               // Always pass snapshot coverage for missing-emergency backfill, independent of synthetic fallback eligibility.
               ...(cachedSnap?.factory
@@ -464,6 +477,7 @@ export const make = Effect.gen(function* () {
             generation,
             expiresAt: completedAt + ttl,
             synthetic: usedFallback,
+            complete: !usedFallback && !hasGap && Boolean(cachedSnap?.factory),
             value: exit.value,
           });
           pruneBoundedCache(
@@ -484,8 +498,9 @@ export const make = Effect.gen(function* () {
           hasFreshComplete &&
           completedAt < previousEntry.expiresAt + INCIDENTS_STALE_GRACE_MS
         ) {
-          yield* Deferred.succeed(deferred, previousEntry.value);
-          return previousEntry.value;
+          const served = servedIncidents(previousEntry, completedAt);
+          yield* Deferred.succeed(deferred, served);
+          return served;
         }
         yield* Deferred.done(deferred, exit);
         return yield* exit;
@@ -516,7 +531,7 @@ export const make = Effect.gen(function* () {
       now >= entry.expiresAt + INCIDENTS_STALE_GRACE_MS
     )
       return undefined;
-    const { environmentId: _env, ...feed } = entry.value;
+    const { environmentId: _env, ...feed } = servedIncidents(entry, now);
     return Option.getOrUndefined(decodeFactoryIncidentFeed(feed));
   };
 
@@ -605,6 +620,62 @@ export const make = Effect.gen(function* () {
       customerWatchHistory: (board.customerWatchHistory ?? []).map(attachContext),
       ...(pipelineHealth.ok && !pipelineHealth.stale ? {} : { pipelineHealth }),
     };
+  });
+  /**
+   * Threads Focus, an open task or an open incident still needs. `complete` is false when Factory
+   * or the pager left gaps, since some of those threads are known only to them.
+   */
+  const protectedThreads = Effect.fn("Focus.protectedThreads")(function* () {
+    const board = yield* strip();
+    const open = yield* dependencyGraph
+      .openTaskThreads()
+      .pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Unable to read open task threads", { cause }).pipe(
+            Effect.as({ threadIds: [], complete: !dependencyGraph.factoryEnabled }),
+          ),
+        ),
+      );
+    // After the tasks, since a feed is complete only when checked against their open emergencies.
+    const liveIncidents = Effect.map(Clock.currentTimeMillis, (now) => {
+      const entry = incidentsCache.get(DEFAULT_INCIDENTS_KEY);
+      return entry?.generation === auxCacheGeneration && entry.complete && now < entry.expiresAt;
+    });
+    if (factory && !(yield* liveIncidents))
+      yield* fetchIncidents(DEFAULT_INCIDENTS_KEY, { recentHours: 24, limit: 20 }).pipe(
+        Effect.ignore({ log: true }),
+      );
+    const incidentsComplete = !factory || (yield* liveIncidents);
+    // A server without a pager reports it offline too, so only Factory makes that a gap.
+    const pager = board.sources.pager.status;
+    const pagerComplete = pager === "fresh" || (pager === "offline" && !factory);
+    const incidentChats = (incidentsCache.get(DEFAULT_INCIDENTS_KEY)?.value.incidents ?? [])
+      .filter((incident) => incident.status !== "recovered")
+      .flatMap(({ coordination: { commander, supporting, fixes } }) => [
+        commander,
+        ...supporting,
+        ...fixes.flatMap((fix) => (fix.audit ? [fix, fix.audit] : [fix])),
+      ]);
+    const surfaced = [
+      ...board.needsYou,
+      ...board.activeSlots.items,
+      ...board.incidents,
+      ...(board.reviews ?? []),
+      ...incidentChats,
+    ].flatMap(({ threadId }) => (threadId ? [threadId] : []));
+    // The board names one chat for each pager incident; the pager can know several.
+    const pagerChats = board.incidents.flatMap(({ generation }) =>
+      (feeds?.pager.incidentThreadIds?.get(generation) ?? []).map((id) => ThreadId.make(id)),
+    );
+    return {
+      threadIds: new Set([...surfaced, ...pagerChats, ...open.threadIds]),
+      complete: open.complete && incidentsComplete && pagerComplete,
+    };
+  });
+  const hasLiveLease = Effect.fn("Focus.hasLiveLease")(function* (threadId: ThreadId) {
+    const rows = yield* sql`SELECT 1 FROM factory_leases
+      WHERE thread_id=${threadId} AND state IN ('launching','active','cancelling')`;
+    return rows.length > 0;
   });
   const action = Effect.fn("Focus.action")(function* (input: FactoryOpsAction, sessionId?: string) {
     if (environmentId !== input.environmentId) {
@@ -778,7 +849,7 @@ export const make = Effect.gen(function* () {
                 ),
             );
             if (matched.length > 0) {
-              return { ...cached.value, incidents: matched };
+              return { ...servedIncidents(cached, now), incidents: matched };
             }
           }
           return yield* isFactoryError(error)
@@ -816,6 +887,8 @@ export const make = Effect.gen(function* () {
   });
   return {
     strip,
+    protectedThreads,
+    hasLiveLease,
     clear: clearAll,
     warmBackground,
     warmIncidentsAndDigest,

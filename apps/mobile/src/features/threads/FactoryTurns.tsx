@@ -4,6 +4,7 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   activeTurn,
   canInterruptWait,
+  canReopenTask,
   cleanEmergencyTitle,
   deliveryPrLink,
   evictionAction,
@@ -14,7 +15,6 @@ import {
   incidentLivePhase,
   isReleasePaused,
   isReviewTurn,
-  orderedTurns,
   releasePauseReason,
   remainingMs,
   starterTurnName,
@@ -23,8 +23,6 @@ import {
   turnsAlert,
   latestWorkChat,
   waitTargetName,
-  nonPrimaryWorkChatNotice,
-  workTurns,
   workTurnChatInfo,
   type FleetIncident,
 } from "@t3tools/client-runtime/state/factory-board";
@@ -32,16 +30,17 @@ import { taskNeighbors } from "@t3tools/client-runtime/state/factory-agent-graph
 import { taskStopKey } from "@t3tools/client-runtime/state/factory-overview";
 import { focusTime, taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
-  graphIndex,
+  getCachedGraphIndex,
   isDependencyWaitingTask,
   landmark,
-  openBlockers,
+  mergeTaskDetail,
   teammate,
   type Task,
 } from "@t3tools/client-runtime/state/task-graph";
 import { watchClock } from "@t3tools/client-runtime/state/war-room";
-import { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { type ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { FactoryTurn } from "@t3tools/contracts/factory";
 import { useNavigation } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
@@ -51,12 +50,13 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { Sheet } from "../../components/ui/Sheet";
 import { cn } from "../../lib/cn";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { focusEnvironment } from "../../state/focus";
 import { useEnvironmentQuery } from "../../state/query";
-import { TaskAgentGraph } from "./FactoryAgentGraph";
+import { jumpToTurn, TaskAgentGraph, turnHistory, useViewedTurn } from "./FactoryAgentGraph";
 import { FactoryDecisionCard } from "./FactoryDecisionCard";
 import { ChatTag, factoryPanel, PillButton, ReviewBadge, ReviewsToggle } from "./factoryLook";
 import {
@@ -66,6 +66,7 @@ import {
   type SubmitFactoryAction,
 } from "./FactoryTaskParts";
 import {
+  currentChat,
   needsRunDetail,
   nodeRun,
   runLabel,
@@ -73,7 +74,6 @@ import {
   type FactoryRun,
   type LocatedRun,
 } from "./factoryRun";
-import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import {
   emergencySurface,
   EmergencyPhasePill,
@@ -81,29 +81,65 @@ import {
   IncidentCustomers,
   IncidentFacts,
 } from "./IncidentParts";
-import { lineupCandidate, lineupState } from "./taskGraphFlow";
+import { lineupCandidate, lineupState, taskBlockers } from "./taskGraphFlow";
+import { TaskMarkdown } from "./TaskMarkdown";
+import { graphReadOnly } from "./taskOwnership";
 import { useEmergencyThreadDisplay } from "./useEmergencyThreadTitle";
 import { useFactoryAction } from "./useFactoryAction";
 import { useFactoryLineup } from "./useFactoryRoster";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 
-export function TurnProgress({
-  task,
-  onPress,
-  waitingBlockers,
-}: {
+const shownTicks = 8;
+
+interface TurnProgressProps {
   task: FactoryRun;
   onPress?: () => void;
   /** Open blockers for a healthy dependency wait, replacing generic "Ready"/"Not started" copy. */
   waitingBlockers?: number | undefined;
+}
+
+/** A task's turns as ticks, with where it stands. Over one of its chats it marks that chat's turn. */
+export function TurnProgress({
+  chat,
+  ...props
+}: TurnProgressProps & {
+  /** The chat on screen, and the server the task came from. */
+  chat?: { readonly ref: ScopedThreadRef; readonly environmentId: EnvironmentId } | undefined;
 }) {
+  return chat ? <ViewedTurnProgress {...props} {...chat} /> : <TurnPill {...props} />;
+}
+
+function ViewedTurnProgress({
+  ref: chat,
+  environmentId,
+  ...props
+}: TurnProgressProps & { ref: ScopedThreadRef; environmentId: EnvironmentId }) {
+  return <TurnPill {...props} viewed={useViewedTurn(props.task, environmentId, chat)} />;
+}
+
+function TurnPill({
+  task,
+  onPress,
+  waitingBlockers,
+  viewed,
+}: TurnProgressProps & { viewed?: FactoryTurn | undefined }) {
   const gt = useGT();
-  const current = activeTurn(task);
-  const work = workTurns(task);
-  const ticks = (work.length ? work : orderedTurns(task)).slice(-6);
+  const { all, work } = turnHistory(task);
+  // Reviews stay out of the count, unless one of them is the chat on screen.
+  const ticks = (
+    !work.length
+      ? all
+      : viewed && isReviewTurn(viewed)
+        ? all.filter((turn) => !isReviewTurn(turn) || turn.id === viewed.id)
+        : work
+  ).slice(-shownTicks);
+  const live = task.activeAgent?.turnId ?? activeTurn(task)?.id;
   const waiting = !!waitingBlockers && waitingBlockers > 0;
-  const label = runLabel(task, waitingBlockers);
+  const earlier = viewed && viewed.id !== live && viewed.id !== all.at(-1)?.id ? viewed : null;
+  const label = earlier
+    ? `${starterTurnName[earlier.role]} · turn ${earlier.turnSeq}`
+    : runLabel(task, waitingBlockers);
   const paused = isReleasePaused(task);
   const amber = !waiting && (paused || task.state === "waiting_human");
   const pill = (
@@ -114,17 +150,20 @@ export function TurnProgress({
       )}
     >
       {ticks.length ? (
-        <View className="flex-row items-center gap-0.5">
+        <View className="h-3 flex-row items-center gap-0.5">
           {ticks.map((turn) => (
             <View
               key={turn.id}
               className={cn(
-                "h-2 w-1 rounded-full",
-                turn.id === (task.activeAgent?.turnId ?? current?.id)
+                "rounded-full",
+                turn.id === viewed?.id ? "w-1.5" : "w-1",
+                turn.id === live
                   ? "h-3 bg-primary"
-                  : turn.state === "ended"
-                    ? "bg-adaptive-emerald-700-300"
-                    : "bg-foreground-muted/40",
+                  : turn.id === viewed?.id
+                    ? "h-3 bg-foreground"
+                    : turn.state === "ended"
+                      ? "h-2 bg-adaptive-emerald-700-300"
+                      : "h-2 bg-foreground-muted/40",
               )}
             />
           ))}
@@ -212,6 +251,7 @@ function ReleasePausedBanner({ task }: { task: FactoryRun }) {
 const shownFailedChecks = 5;
 
 function FailedChecks({ task }: { task: FactoryRun }) {
+  const [all, setAll] = useState(false);
   const failed = task.delivery?.failedChecks;
   if (!failed?.length) return null;
   // Matrix shards can report the same check twice; one row says as much as two.
@@ -222,7 +262,7 @@ function FailedChecks({ task }: { task: FactoryRun }) {
   return (
     <View>
       <Text className="text-sm font-t3-bold">Failed checks</Text>
-      {[...checks].slice(0, shownFailedChecks).map(([key, check]) => {
+      {[...checks].slice(0, all ? undefined : shownFailedChecks).map(([key, check]) => {
         const url = check.detailsUrl?.startsWith("https://") ? check.detailsUrl : null;
         const conclusion = check.conclusion.replaceAll("_", " ");
         return (
@@ -259,7 +299,16 @@ function FailedChecks({ task }: { task: FactoryRun }) {
         );
       })}
       {hidden > 0 ? (
-        <Text className="pt-1 text-xs text-foreground-muted">{`+${hidden} more`}</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: all }}
+          className="min-h-[44px] justify-center self-start pr-4 active:opacity-60"
+          onPress={() => setAll(!all)}
+        >
+          <Text className="text-[13px] font-t3-medium text-primary-text">
+            {all ? "Show fewer" : `Show ${hidden} more`}
+          </Text>
+        </Pressable>
       ) : null}
     </View>
   );
@@ -443,6 +492,157 @@ export function ReopenLineupTurn({
   );
 }
 
+const reopenReason = "Reopened from the task details";
+const reopenChats = [
+  { value: "reuse", label: "Last turn's chat" },
+  { value: "new", label: "New chat" },
+] as const;
+
+/**
+ * Starts another turn on a task that finished, was parked, or waits in a way a person may
+ * interrupt. The Factory records why, so the reason is filled in and stays editable.
+ */
+function ReopenTurn({ task, environmentId, busy, submit }: DetailsProps) {
+  const title = canInterruptWait(task) ? "Resume with a brief" : "Reopen turn";
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState(reopenReason);
+  const [brief, setBrief] = useState("");
+  const [chat, setChat] = useState<(typeof reopenChats)[number]["value"]>("reuse");
+  if (!canReopenTask(task)) return null;
+  if (!open)
+    return <Button fullWidth label={title} disabled={busy} onPress={() => setOpen(true)} />;
+  return (
+    <View className="gap-2 rounded-xl border border-border p-3">
+      <Text className="text-sm font-t3-medium">{title}</Text>
+      <SegmentedControl options={reopenChats} selected={chat} onSelect={setChat} />
+      <Text className="text-xs text-foreground-muted">Reason</Text>
+      <AppTextInput
+        accessibilityLabel="Reason"
+        editable={!busy}
+        value={reason}
+        maxLength={500}
+        onChangeText={setReason}
+      />
+      <Text className="text-xs text-foreground-muted">Brief for the new turn (optional)</Text>
+      <AppTextInput
+        multiline
+        accessibilityLabel="Brief for the new turn"
+        editable={!busy}
+        value={brief}
+        maxLength={2000}
+        onChangeText={setBrief}
+      />
+      <Button
+        fullWidth
+        tone="primary"
+        loading={busy}
+        disabled={!reason.trim()}
+        label="Start turn"
+        onPress={async () => {
+          if (
+            await submit({
+              action: "intervene_task",
+              environmentId,
+              taskId: task.id,
+              interveneAction: "reopen_turn",
+              reason: reason.trim(),
+              reuse_thread: chat === "reuse",
+              ...(brief.trim() ? { brief: brief.trim() } : {}),
+            })
+          ) {
+            setOpen(false);
+            setReason(reopenReason);
+            setBrief("");
+          }
+        }}
+      />
+      <Button fullWidth tone="text" label="Cancel" disabled={busy} onPress={() => setOpen(false)} />
+    </View>
+  );
+}
+
+/** The rows of an open turn log, newest first. Their chats are only worked out once it opens. */
+function TurnLogRows({
+  turns,
+  task,
+  environmentId,
+  viewedId,
+  onOpen,
+}: Pick<DetailsProps, "task" | "environmentId" | "onOpen"> & {
+  turns: readonly FactoryTurn[];
+  viewedId: string | undefined;
+}) {
+  const chats = workTurnChatInfo(task, environmentId);
+  const latest = turnHistory(task).all.at(-1)?.turnSeq;
+  return (
+    <>
+      {[...turns].reverse().map((turn) => {
+        const target = turnDestination(turn, environmentId);
+        const turnChat = chats.get(turn.id);
+        const time = turn.endedAt ?? turn.startedAt;
+        const status = turn.ending
+          ? turnEndingName[turn.ending]
+          : turn.state === "active"
+            ? "Active"
+            : turn.state === "queued"
+              ? "Queued"
+              : "Ended";
+        return (
+          <Pressable
+            key={turn.id}
+            disabled={!target}
+            accessibilityRole={target ? "button" : "text"}
+            accessibilityHint={target ? "Open this turn in chat" : undefined}
+            className={cn(
+              "min-h-[52px] flex-row items-center gap-2 border-t border-border px-3.5 py-2 active:bg-secondary",
+              turn.id === viewedId && "bg-secondary",
+            )}
+            onPress={() => {
+              if (!target) return;
+              jumpToTurn(target.ref, target.bookmark, latest);
+              onOpen(target.ref);
+            }}
+          >
+            <View className="min-w-0 flex-1 gap-0.5">
+              <View className="flex-row flex-wrap items-center gap-x-2 gap-y-1">
+                <Text className="shrink text-sm font-t3-medium text-foreground">
+                  {`Turn ${turn.turnSeq} · ${starterTurnName[turn.role]}`}
+                </Text>
+                {isReviewTurn(turn) ? <ReviewBadge /> : null}
+                {turnChat ? <ChatTag chat={turnChat} /> : null}
+              </View>
+              <Text className="text-xs tabular-nums text-foreground-muted">
+                {[
+                  status,
+                  time ? focusTime(time, true) : null,
+                  turn.id === viewedId ? "This chat" : target || turnChat ? null : "No chat",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </Text>
+              {turn.brief ? (
+                <Text
+                  numberOfLines={target ? 2 : undefined}
+                  className="pt-0.5 text-[13px] leading-[18px] text-foreground"
+                >
+                  {turn.brief}
+                </Text>
+              ) : null}
+            </View>
+            {target ? (
+              <SymbolView
+                name="chevron.right"
+                size={12}
+                tintColorClassName="accent-foreground-muted"
+              />
+            ) : null}
+          </Pressable>
+        );
+      })}
+    </>
+  );
+}
+
 /** Every turn with its brief and when it ended, which the graph has no room for. */
 function TurnLog({
   task,
@@ -453,14 +653,12 @@ function TurnLog({
   const [open, setOpen] = useState(false);
   // Undefined until a person picks. An open review shows itself in the log.
   const [picked, setPicked] = useState<boolean>();
-  const all = orderedTurns(task);
+  const viewed = useViewedTurn(task, environmentId, chat);
+  const { all, work, reviews: reviewCount } = turnHistory(task);
   if (!all.length) return null;
-  const work = workTurns(task);
-  const reviews = work.length ? all.length - work.length : 0;
-  const showReviews =
-    picked ?? (!!chat && nonPrimaryWorkChatNotice(task, environmentId, chat)?.kind === "review");
-  const chats = workTurnChatInfo(task, environmentId);
-  const turns = [...(reviews && !showReviews ? work : all)].reverse();
+  const reviews = work.length ? reviewCount : 0;
+  const showReviews = picked ?? (!!viewed && isReviewTurn(viewed));
+  const turns = reviews && !showReviews ? work : all;
   return (
     <View className={factoryPanel}>
       <Pressable
@@ -480,72 +678,15 @@ function TurnLog({
           tintColorClassName="accent-foreground-muted"
         />
       </Pressable>
-      {open
-        ? turns.map((turn) => {
-            const target = turnDestination(turn, environmentId);
-            const turnChat = chats.get(turn.id);
-            const time = turn.endedAt ?? turn.startedAt;
-            const status = turn.ending
-              ? turnEndingName[turn.ending]
-              : turn.state === "active"
-                ? "Active"
-                : turn.state === "queued"
-                  ? "Queued"
-                  : "Ended";
-            return (
-              <Pressable
-                key={turn.id}
-                disabled={!target}
-                accessibilityRole={target ? "button" : "text"}
-                accessibilityHint={target ? "Open this turn in chat" : undefined}
-                className="min-h-[52px] flex-row items-center gap-2 border-t border-border px-3.5 py-2 active:bg-secondary"
-                onPress={() => {
-                  if (!target) return;
-                  if (target.bookmark)
-                    requestThreadMessageJump(
-                      scopedThreadKey(target.ref),
-                      MessageId.make(target.bookmark),
-                    );
-                  onOpen(target.ref);
-                }}
-              >
-                <View className="min-w-0 flex-1 gap-0.5">
-                  <View className="flex-row flex-wrap items-center gap-x-2 gap-y-1">
-                    <Text className="shrink text-sm font-t3-medium text-foreground">
-                      {`Turn ${turn.turnSeq} · ${starterTurnName[turn.role]}`}
-                    </Text>
-                    {isReviewTurn(turn) ? <ReviewBadge /> : null}
-                    {turnChat ? <ChatTag chat={turnChat} /> : null}
-                  </View>
-                  <Text className="text-xs tabular-nums text-foreground-muted">
-                    {[
-                      status,
-                      time ? focusTime(time, true) : null,
-                      target || turnChat ? null : "No chat",
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </Text>
-                  {turn.brief ? (
-                    <Text
-                      numberOfLines={target ? 2 : undefined}
-                      className="pt-0.5 text-[13px] leading-[18px] text-foreground"
-                    >
-                      {turn.brief}
-                    </Text>
-                  ) : null}
-                </View>
-                {target ? (
-                  <SymbolView
-                    name="chevron.right"
-                    size={12}
-                    tintColorClassName="accent-foreground-muted"
-                  />
-                ) : null}
-              </Pressable>
-            );
-          })
-        : null}
+      {open ? (
+        <TurnLogRows
+          turns={turns}
+          task={task}
+          environmentId={environmentId}
+          viewedId={viewed?.id}
+          onOpen={onOpen}
+        />
+      ) : null}
       {open && reviews ? (
         <ReviewsToggle
           count={reviews}
@@ -601,6 +742,31 @@ function Shipping({ task }: { task: FactoryRun }) {
   );
 }
 
+/** How a task begins: the role of its first turn, and whether the Factory starts it unasked. */
+function StarterMeta({ task }: { task: FactoryRun }) {
+  const { autoStart, starterTurn } = task;
+  if (autoStart === undefined && !starterTurn) return null;
+  return (
+    <View className="flex-row flex-wrap gap-1.5">
+      <Text className="overflow-hidden rounded-full bg-secondary px-2.5 py-1 text-xs font-t3-medium text-foreground-muted">
+        {`Starts with ${starterTurnName[starterTurn ?? "blank"].toLowerCase()}`}
+      </Text>
+      {autoStart === undefined ? null : (
+        <Text
+          className={cn(
+            "overflow-hidden rounded-full px-2.5 py-1 text-xs font-t3-medium",
+            autoStart
+              ? "bg-adaptive-blue-600-400/15 text-adaptive-blue-600-400"
+              : "bg-secondary text-foreground-muted",
+          )}
+        >
+          {`Auto-start ${autoStart ? "on" : "off"}`}
+        </Text>
+      )}
+    </View>
+  );
+}
+
 /**
  * One Factory task, in the order a person asks about it: whose it is, what it is doing, what it
  * needs, how far it shipped, and who works on it.
@@ -611,6 +777,13 @@ export function FactoryTaskDetails(props: DetailsProps) {
   const warning = turnsAlert(task);
   const asking = task.state === "waiting_human";
   const open = task.state !== "done" && task.state !== "trashed";
+  const chat = props.teammate ? null : currentChat(task, environmentId);
+  // The chat already on screen needs no way into itself.
+  const openChat =
+    chat && (!props.chat || scopedThreadKey(props.chat) !== scopedThreadKey(chat))
+      ? () => onOpen(chat)
+      : undefined;
+  const markdown = { environmentId, onOpenTask: props.onPickTask, onOpenThread: onOpen };
   // Someone else's task is neither yours nor the Factory's, so the panel would name the wrong owner.
   const owned = node ? !props.teammate : task.autonomy !== undefined;
   return (
@@ -642,6 +815,7 @@ export function FactoryTaskDetails(props: DetailsProps) {
           readOnly={readOnly || !!props.teammate}
           busy={busy}
           submit={submit}
+          onOpenChat={openChat}
         />
       ) : null}
       {!readOnly && task.state === "done" ? <ReopenLineupTurn key={task.id} {...props} /> : null}
@@ -649,11 +823,32 @@ export function FactoryTaskDetails(props: DetailsProps) {
         task.waitOnTasks?.length ? (
           <View className="gap-2 px-1">
             <Text className="text-sm font-t3-bold">{gt`Waiting for all tasks to finish`}</Text>
-            {task.waitOnTasks.map((id) => (
-              <Text key={id} selectable className="text-sm">
-                {props.findTitle?.(id) ?? id}
-              </Text>
-            ))}
+            {task.waitOnTasks.map((id) => {
+              const title = props.findTitle?.(id);
+              const { onPickTask } = props;
+              return title && onPickTask ? (
+                <Pressable
+                  key={id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open task: ${title}`}
+                  className="min-h-[44px] flex-row items-center gap-2 rounded-xl bg-secondary px-3 py-2 active:opacity-60"
+                  onPress={() => onPickTask(id)}
+                >
+                  <Text numberOfLines={2} className="min-w-0 flex-1 text-sm">
+                    {title}
+                  </Text>
+                  <SymbolView
+                    name="chevron.right"
+                    size={11}
+                    tintColorClassName="accent-foreground-muted"
+                  />
+                </Pressable>
+              ) : (
+                <Text key={id} selectable className="text-sm">
+                  {title ?? id}
+                </Text>
+              );
+            })}
           </View>
         ) : (
           <Shipping task={task} />
@@ -695,6 +890,7 @@ export function FactoryTaskDetails(props: DetailsProps) {
           }
         />
       ) : null}
+      {readOnly ? null : <ReopenTurn key={`reopen:${task.id}`} {...props} />}
       <TaskAgentGraph
         key={`graph:${task.id}`}
         task={task}
@@ -707,16 +903,19 @@ export function FactoryTaskDetails(props: DetailsProps) {
       />
       {task.state === "ready" || task.state === "unstarted" ? (
         <View className="gap-2 px-1">
+          <StarterMeta task={task} />
           <Text className="text-sm font-t3-bold">{gt`Brief`}</Text>
-          <Text selectable className="text-[15px] leading-5">
-            {task.brief?.trim() || gt`No brief yet.`}
-          </Text>
+          {task.brief?.trim() ? (
+            <TaskMarkdown text={task.brief.trim()} {...markdown} />
+          ) : (
+            <Text className="text-[15px] leading-5">
+              {node?.detailLoaded === false ? "The brief has not loaded yet." : gt`No brief yet.`}
+            </Text>
+          )}
           {task.acceptance ? (
             <>
               <Text className="text-sm font-t3-bold">{gt`Acceptance criteria`}</Text>
-              <Text selectable className="text-sm leading-5">
-                {task.acceptance}
-              </Text>
+              <TaskMarkdown text={task.acceptance} {...markdown} />
             </>
           ) : null}
         </View>
@@ -794,6 +993,7 @@ function QuickActions({
   node,
   owner,
   primaryOwner,
+  humanSeats,
   environmentId,
   readOnly,
   busy,
@@ -804,13 +1004,17 @@ function QuickActions({
   node: Task | undefined;
   owner: string | null;
   primaryOwner: string | undefined;
+  /** The Factory launches autonomous work itself, so the lineup seats a person's focus only. */
+  humanSeats: boolean;
   onOpenFactory: () => void;
   /** Set only for a task working an emergency. */
   onOpenRoom: (() => void) | undefined;
 }) {
   const { roster, add, remove } = useFactoryLineup(environmentId);
   const seat =
-    node && !readOnly && lineupCandidate(node, primaryOwner) ? lineupState(node, roster) : null;
+    node && !readOnly && lineupCandidate(node, primaryOwner, humanSeats)
+      ? lineupState(node, roster)
+      : null;
   const key = taskRosterKey(task.id);
   const finishable =
     node &&
@@ -878,6 +1082,20 @@ function QuickActions({
   );
 }
 
+/** The row the sheet opened from, with the history only the full task has. The newer one leads. */
+function freshestRun(summary: FactoryRun, full: FactoryRun | null): FactoryRun {
+  if (!full) return summary;
+  if (
+    typeof summary.revision !== "number" ||
+    typeof full.revision !== "number" ||
+    summary.revision <= full.revision
+  )
+    return full;
+  const turns =
+    (full.turns?.length ?? 0) > (summary.turns?.length ?? 0) ? full.turns : summary.turns;
+  return { ...full, ...summary, ...(turns && { turns }) };
+}
+
 export function FactoryTaskSheet({
   task: summary,
   environmentId,
@@ -902,13 +1120,15 @@ export function FactoryTaskSheet({
       : null,
   );
   const page = useEnvironmentQuery(focusEnvironment.graph({ environmentId })).data;
-  const index = page ? graphIndex(page) : null;
-  const detail = query.data ? nodeRun(query.data.node) : null;
-  const task = detail ?? summary;
-  const node = index?.tasks.get(summary.id) ?? query.data?.node;
+  const index = page ? getCachedGraphIndex(page) : null;
+  const listed = index?.tasks.get(summary.id);
+  const fetched = query.data?.node;
+  const node = listed && fetched ? mergeTaskDetail(listed, fetched) : (listed ?? fetched);
+  const task = freshestRun(summary, fetched && node ? nodeRun(node) : null);
   const owner = node && index ? teammate(node, index) : null;
-  const blockers = node && index ? openBlockers(node, index) : [];
-  const readOnly = action.readOnly || (needsDetail && !detail);
+  const blockers = node && index ? taskBlockers(node, index) : [];
+  // The same test as the full details on the Factory page, so neither offers what the other refuses.
+  const readOnly = graphReadOnly(!action.readOnly, page) || !!owner;
   const incident = chat
     ? findIncidentForTaskOrThread(servers, task.id, chat)
     : findIncidentByRef(fleetAllIncidents(servers), task.id);
@@ -937,6 +1157,7 @@ export function FactoryTaskSheet({
             node={node}
             owner={owner}
             primaryOwner={page?.primaryOwner}
+            humanSeats={!!page?.factoryHealth}
             environmentId={environmentId}
             readOnly={readOnly}
             busy={action.busy}
@@ -993,7 +1214,7 @@ export function FactoryTaskSheet({
           }}
           onOpen={openThread}
         />
-        {query.isPending && !detail ? (
+        {query.isPending && !fetched ? (
           <Text className="px-1 text-sm text-foreground-muted">{gt`Loading turns…`}</Text>
         ) : null}
         {query.error ? <Button label={gt`Retry loading turns`} onPress={query.refresh} /> : null}

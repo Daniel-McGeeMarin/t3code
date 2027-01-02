@@ -11,11 +11,11 @@ import { useGT, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import {
+  addToRoster,
   factoryRegeneration,
   findTaskLink,
   focusPriority,
   isFactoryThread,
-  rosterHasOpenSlot,
   settlementTask,
   taskPriorityTag,
   taskRosterKey,
@@ -35,7 +35,8 @@ import {
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import { taskDomain } from "@t3tools/contracts/factory";
+import * as Atom from "effect/reactivity/Atom";
+import { taskDomain, type FactoryGraphResponse } from "@t3tools/contracts/factory";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -68,13 +69,26 @@ import type { ThreadInspectorMode } from "./thread-inspector-navigation";
 import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
 import { useQuietThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
+import { warmFactoryTask } from "../../state/threadPrefetch";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
-import { useFactoryLineup } from "./useFactoryRoster";
+import { useFactoryRoster } from "./useFactoryRoster";
 import {
   threadTerminalMenu,
   useThreadGitMenuDefinition,
   type ThreadGitControlsProps,
 } from "./ThreadGitControls";
+
+const noGraph = Atom.make(AsyncResult.initial<FactoryGraphResponse, never>(false)).pipe(
+  Atom.withLabel("mobile-thread-header-graph:empty"),
+);
+
+function countOpenChildren(graph: FactoryGraphResponse | null, parentId: string) {
+  if (!graph) return 0;
+  const open = new Set<string>();
+  for (const task of [...graph.nodes, ...graph.completedNodes])
+    if (task.parentId === parentId && task.status !== "done") open.add(task.id);
+  return open.size;
+}
 
 /** Names the agent a chat belongs to first, so a narrow bar cuts the rest. */
 const withRole = (roleLabel: string | undefined, subtitle: string | null | undefined) =>
@@ -85,6 +99,8 @@ export function ThreadHeader(props: {
   readonly title: string;
   readonly subtitle: string;
   readonly subtitleAccent?: boolean;
+  /** The subtitle says how the connection or sync stands, which Factory progress must not cover. */
+  readonly subtitleIsStatus?: boolean;
   readonly gitControls: ThreadGitControlsProps;
   readonly activityMenu?: AppBarMenu | null;
   readonly onReturnToThread?: () => void;
@@ -175,6 +191,10 @@ export function ThreadHeader(props: {
   const task = useAtomValue(focusEnvironment.servers, (servers) =>
     ref ? (findTaskLink(servers, ref)?.link ?? null) : null,
   );
+  // Another server than the chat's own can hold the task.
+  const taskEnvironmentId = useAtomValue(focusEnvironment.servers, (servers) =>
+    ref ? (findTaskLink(servers, ref)?.server.environmentId ?? null) : null,
+  );
   const incident = useAtomValue(focusEnvironment.servers, (servers) =>
     ref
       ? (findIncidentForTaskOrThread(servers, task?.nodeId ?? indexed?.task.id, ref) ?? null)
@@ -188,6 +208,26 @@ export function ThreadHeader(props: {
   const factory = useAtomValue(focusEnvironment.servers, (servers) =>
     task ? taskDomain(task) === "factory" : !!shell && isFactoryThread(shell, servers),
   );
+  const factoryEnvironmentId = run?.environmentId ?? taskEnvironmentId ?? environmentId;
+  const factoryNodeId = run?.task.id ?? task?.nodeId;
+  const recordedDone = run?.task.state
+    ? run.task.state === "done"
+    : task
+      ? task.phase === "completed"
+      : shell?.settledOverride === "settled" || !!shell?.settledAt;
+  // A parent can be done while work split off it still runs, so it is not finished yet.
+  const openChildren = useAtomValue(
+    recordedDone && factoryNodeId
+      ? focusEnvironment.graph({ environmentId: factoryEnvironmentId })
+      : noGraph,
+    (result) =>
+      factoryNodeId
+        ? countOpenChildren(
+            AsyncResult.getOrElse(result, () => null),
+            factoryNodeId,
+          )
+        : 0,
+  );
   const priority = task ? taskPriorityTag(focusPriority(task.priority), task.errand) : undefined;
   const priorityLabel = priority === "errand" ? gt`Errand` : priority?.toUpperCase();
   const graph: AppBarAction | null =
@@ -200,15 +240,18 @@ export function ThreadHeader(props: {
           ...(priorityLabel ? { badge: priorityLabel } : {}),
           tone: priority === "p0" || priority === "p1" ? "accent" : "neutral",
           separateBackground: false,
-          onPress: () =>
+          onPress: () => {
+            // A native bar button reports no press-in, so the page's queries start with the tap.
+            warmFactoryTask(factoryEnvironmentId, factoryNodeId);
             navigation.navigate("TaskGraph", {
-              environmentId: run?.environmentId ?? environmentId,
+              environmentId: factoryEnvironmentId,
               ...(run
                 ? { nodeId: run.task.id, explicit: true }
                 : task
                   ? { nodeId: task.nodeId }
                   : {}),
-            }),
+            });
+          },
         }
       : null;
   const tools: AppBarAction[] = [];
@@ -274,13 +317,9 @@ export function ThreadHeader(props: {
         threadId={ref.threadId}
         shell={shell}
         linked={!!task || !!run}
-        finished={
-          run?.task.state
-            ? run.task.state === "done"
-            : task
-              ? task.phase === "completed"
-              : shell?.settledOverride === "settled" || !!shell?.settledAt
-        }
+        finished={recordedDone && openChildren === 0}
+        openChildren={openChildren}
+        subtitleIsStatus={props.subtitleIsStatus === true}
         // The lineup holds tasks. An errand runs beside it.
         rosterEligible={task?.errand !== true}
         graph={graph}
@@ -327,6 +366,9 @@ function FactoryThreadBar(props: {
   readonly shell: ReturnType<typeof useQuietThreadShell>;
   readonly linked: boolean;
   readonly finished: boolean;
+  /** Unfinished subtasks of a task that is itself done. */
+  readonly openChildren: number;
+  readonly subtitleIsStatus: boolean;
   readonly rosterEligible: boolean;
   readonly graph: AppBarAction;
   readonly tools: ReadonlyArray<AppBarAction>;
@@ -334,9 +376,9 @@ function FactoryThreadBar(props: {
   readonly canOperate: boolean;
 }) {
   const gt = useGT();
-  const { environmentId, threadId, finished, roleLabel, run } = props;
+  const { environmentId, threadId, finished, openChildren, roleLabel, run } = props;
   const [inspecting, setInspecting] = useState<string | null>(null);
-  const lineup = useFactoryLineup(environmentId);
+  const lineup = useFactoryRoster(environmentId);
   // Only whether the task can be finished is drawn. The request itself is read at the tap.
   const canFinish = useAtomValue(
     focusEnvironment.servers,
@@ -353,7 +395,9 @@ function FactoryThreadBar(props: {
     run ? taskRosterKey(run.task.id) : threadRosterKey({ environmentId, id: threadId }, servers),
   );
   const inLineup = lineup.settings.locked.includes(key);
-  const open = rosterHasOpenSlot(lineup.roster);
+  const { locked, size } = lineup.settings;
+  // The saved seats answer this. Ranking the whole lineup would read every chat on every server.
+  const open = addToRoster(lineup.settings, key) !== lineup.settings;
   const actions: AppBarAction[] = [props.graph];
   if (props.rosterEligible && (!finished || !props.linked))
     actions.push(
@@ -369,7 +413,7 @@ function FactoryThreadBar(props: {
         : {
             accessibilityLabel: open
               ? gt`Add to lineup`
-              : gt`Lineup full (${{ filled: lineup.roster.filled }}/${{ size: lineup.roster.size }})`,
+              : gt`Lineup full (${{ filled: locked.length }}/${{ size }})`,
             label: gt`Lineup`,
             icon: "plus",
             disabled: !open,
@@ -442,7 +486,15 @@ function FactoryThreadBar(props: {
       },
     });
   }
-  const showProgress = run && !props.bar.subtitleAccent;
+  const showProgress = run && !props.subtitleIsStatus && openChildren === 0;
+  const factorySubtitle =
+    openChildren > 0
+      ? `${openChildren} ${openChildren === 1 ? "subtask" : "subtasks"} still open`
+      : run
+        ? runLabel(run.task)
+        : finished
+          ? gt`Task is finished`
+          : props.bar.subtitle;
   const turns: AppBarAction | null = run
     ? {
         accessibilityLabel: gt`${{ label: runLabel(run.task) }}. Show task and turns`,
@@ -482,6 +534,7 @@ function FactoryThreadBar(props: {
                   : turns.accessibilityLabel
               }
               className="min-h-[44px] justify-center gap-0.5 active:opacity-60"
+              onPressIn={() => warmFactoryTask(run.environmentId, run.task.id)}
               onPress={turns.onPress}
             >
               <AppText numberOfLines={1} className="text-base font-t3-bold text-header-foreground">
@@ -490,21 +543,24 @@ function FactoryThreadBar(props: {
               <View className="flex-row items-center gap-1.5">
                 {roleLabel ? <EmergencyRolePill label={roleLabel} /> : null}
                 <View className="min-w-0 shrink">
-                  <TurnProgress task={run.task} />
+                  <TurnProgress
+                    task={run.task}
+                    chat={{
+                      ref: { environmentId, threadId },
+                      environmentId: run.environmentId,
+                    }}
+                  />
                 </View>
               </View>
             </Pressable>
           ) : undefined
         }
         subtitle={
-          props.bar.subtitleAccent
-            ? props.bar.subtitle
-            : withRole(
-                roleLabel,
-                run ? runLabel(run.task) : finished ? gt`Task is finished` : props.bar.subtitle,
-              )
+          props.subtitleIsStatus ? props.bar.subtitle : withRole(roleLabel, factorySubtitle)
         }
-        subtitleAccent={!!run || finished || props.bar.subtitleAccent}
+        subtitleAccent={
+          props.subtitleIsStatus ? props.bar.subtitleAccent : !!run || finished || openChildren > 0
+        }
         actions={turns ? [turns] : actions}
         menus={
           tucked.length

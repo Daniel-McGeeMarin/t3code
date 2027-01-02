@@ -25,6 +25,7 @@ import * as Schema from "effect/Schema";
 import { mSource, msg, type M } from "gt-i18n";
 
 import { formatCompactRelativeElapsed, relativeTimeElapsedMs } from "../relativeTime.ts";
+import { windowActiveItems } from "./activeRowWindow.ts";
 import { resolveThreadProviderStack, type EnvironmentThreadShell } from "./models.ts";
 import { createInboxReturnTracker } from "./threadInbox.ts";
 import { canMarkThreadUnread } from "./threadSelection.ts";
@@ -65,6 +66,7 @@ import {
   hasUnseenCompletion,
   resolveThreadListRowStatus,
   resolveThreadListStatus,
+  resolveThreadRequest,
   type ThreadListRowStatusInput,
   type ThreadListStatus,
 } from "./threadStatus.ts";
@@ -799,9 +801,17 @@ export interface ThreadListItem {
   readonly isLast: boolean;
 }
 
+/** Matches a search lists at first, and how many more each "Show more" reveals. */
+export const THREAD_SEARCH_RESULTS_PAGE_COUNT = 50;
+
 export interface ThreadListLayout {
   readonly items: ThreadListItem[];
   readonly projectFolders?: ReadonlyArray<ThreadListProjectFolder> | null;
+  /** Every thread in Active, and how many `activeLimit` leaves out of `items`. */
+  readonly activeCount?: number;
+  readonly hiddenActiveCount?: number;
+  /** Matches `maxSearchResults` leaves out of `items`. */
+  readonly hiddenSearchCount?: number;
   readonly hiddenSettledCount: number;
   /** The settled rows the shelf may list, before its visible limit. */
   readonly listedSettledThreads: ReadonlyArray<EnvironmentThreadShell>;
@@ -848,6 +858,13 @@ export interface ThreadListPendingListItem<
   readonly pendingTask: P;
   readonly showPendingDivider: boolean;
   readonly showTrailingDivider: boolean;
+}
+
+/** Ends Active while its window hides threads. */
+export interface ThreadListActiveMoreListItem {
+  readonly type: "list-active-more";
+  readonly key: "list-active-more";
+  readonly hiddenCount: number;
 }
 
 export interface ThreadListWorkingShelfListItem {
@@ -984,8 +1001,8 @@ function withThreadGroupHeadings<Row>(
 
 /** Compare rebuilt items by content so minute ticks and partition runs do not re-render every mounted row. */
 export function threadListRowsAreEqual<P extends ThreadListPendingTask>(
-  previous: ThreadListRowItem<P>,
-  item: ThreadListRowItem<P>,
+  previous: ThreadListRowItem<P> | ThreadListActiveMoreListItem,
+  item: ThreadListRowItem<P> | ThreadListActiveMoreListItem,
 ): boolean {
   switch (item.type) {
     case "list-thread":
@@ -1026,6 +1043,8 @@ export function threadListRowsAreEqual<P extends ThreadListPendingTask>(
     case "list-project-folder":
     case "list-project-folder-more":
       return projectFolderListItemsAreEqual(previous, item);
+    case "list-active-more":
+      return previous.type === "list-active-more" && previous.hiddenCount === item.hiddenCount;
     case "list-working-shelf":
       return (
         previous.type === "list-working-shelf" &&
@@ -1249,6 +1268,26 @@ export function buildThreadListRowItems<P extends ThreadListPendingTask>(input: 
   });
 }
 
+/** Ends a windowed Active with its "Show more" row: after its last row, before the first shelf. */
+export function withActiveMoreRow<Row extends { readonly type: string }>(
+  rows: readonly Row[],
+  hiddenActiveCount: number | undefined,
+): readonly (Row | ThreadListActiveMoreListItem)[] {
+  if (!hiddenActiveCount) return rows;
+  const shelf = rows.findIndex(
+    ({ type }) =>
+      type === "list-working-shelf" ||
+      type === "list-snoozed-shelf" ||
+      type === "list-settled-shelf",
+  );
+  const end = shelf < 0 ? rows.length : shelf;
+  return [
+    ...rows.slice(0, end),
+    { type: "list-active-more", key: "list-active-more", hiddenCount: hiddenActiveCount },
+    ...rows.slice(end),
+  ];
+}
+
 // threadList.ts re-exports this module and is the entry apps import, so this module runs first:
 // nothing imported from it may be read until a function here is called.
 let sortSettledThreadsReusingLast:
@@ -1272,6 +1311,15 @@ export function buildThreadListItems(input: {
   readonly projectTitleByKey?: ReadonlyMap<string, string>;
   readonly environmentLabelById?: ReadonlyMap<EnvironmentId, string>;
   readonly settledLimit?: number;
+  /**
+   * Rows Active lists before its window closes, such as `ACTIVE_THREADS_INITIAL_COUNT`. Unset lists
+   * them all. Project folders page on their own and ignore it.
+   */
+  readonly activeLimit?: number | undefined;
+  /** Keys (`environmentId:threadId`) Active always lists, such as a ringing thread's. */
+  readonly keepActiveThreadKeys?: ReadonlySet<string> | undefined;
+  /** The best matches a search lists. Unset lists them all. */
+  readonly maxSearchResults?: number | undefined;
   readonly now: string;
   readonly workingShelfEnabled?: boolean;
   readonly workingShelfExpanded?: boolean;
@@ -1338,7 +1386,7 @@ export function buildThreadListItems(input: {
     // Searching lists every match across shelves, in the order the palette and
     // the web sidebar use. Each row keeps its shelf's look.
     const { projectTitleByKey, environmentLabelById } = input;
-    const { results, contentMatches } = searchThreadList(
+    const { results: matches, contentMatches } = searchThreadList(
       filterSearchableThreads(partition.searchableThreads),
       input.searchQuery,
       input.messageMatches,
@@ -1358,6 +1406,8 @@ export function buildThreadListItems(input: {
             }),
       },
     );
+    const results =
+      input.maxSearchResults === undefined ? matches : matches.slice(0, input.maxSearchResults);
     const contentOnlyThreadKeys = new Set(
       contentMatches.map((thread) =>
         threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }),
@@ -1376,6 +1426,7 @@ export function buildThreadListItems(input: {
         wokeAt: slim.has(thread) ? null : resolveThreadListWokeAt(thread, { now }),
         isLast: index === results.length - 1,
       })),
+      hiddenSearchCount: matches.length - results.length,
       hiddenSettledCount: 0,
       listedSettledThreads: [],
       workingCount: 0,
@@ -1402,6 +1453,27 @@ export function buildThreadListItems(input: {
         ),
   );
   const selectedThreadKey = input.selectedThreadKey ?? null;
+  const activeWindow =
+    input.activeLimit === undefined || projectFolders !== null
+      ? null
+      : windowActiveItems(orderedActive, {
+          limit: input.activeLimit,
+          groupOf: (thread) => thread.group?.id,
+          isCollapsed: (thread) =>
+            thread.group != null &&
+            threadGroupCollapsed("active", thread.group.id, input.toggledGroupKeys) &&
+            `${thread.environmentId}:${thread.id}` !== selectedThreadKey,
+          isKept: (thread) => {
+            const key = `${thread.environmentId}:${thread.id}`;
+            return (
+              key === selectedThreadKey ||
+              input.keepActiveThreadKeys?.has(key) === true ||
+              input.queuedThreadKeys?.has(key) === true ||
+              isHighPriority(thread) ||
+              resolveThreadRequest(thread) !== null
+            );
+          },
+        });
   const shelves = deriveThreadListShelves({
     workingThreads: promoteHighPriority(partition.workingThreads),
     snoozedThreads: partition.snoozedThreads,
@@ -1466,7 +1538,11 @@ export function buildThreadListItems(input: {
     folders = built.folders;
     push("active", built.visibleThreads, { variant: "folder", snoozed: false, pinned: false });
   } else {
-    push("active", orderedActive, { variant: "card", snoozed: false, pinned: false });
+    push("active", activeWindow?.visibleItems ?? orderedActive, {
+      variant: "card",
+      snoozed: false,
+      pinned: false,
+    });
   }
   const workingShelfHeaderIndex = shelves.workingCount > 0 ? items.length : null;
   push(
@@ -1496,6 +1572,8 @@ export function buildThreadListItems(input: {
   return {
     items,
     projectFolders: folders,
+    activeCount: orderedActive.length,
+    hiddenActiveCount: activeWindow?.hiddenCount ?? 0,
     hiddenSettledCount: shelves.hiddenSettledCount,
     listedSettledThreads: shelves.listedSettledThreads,
     workingCount: shelves.workingCount,

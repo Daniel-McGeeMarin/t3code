@@ -1,9 +1,10 @@
 import { useIsFocused } from "@react-navigation/native";
 import { durationClock, secondTick } from "@t3tools/client-runtime/clock";
-import { useMemo, useSyncExternalStore } from "react";
+import { use, useMemo, useSyncExternalStore } from "react";
 
 import { useAppActive } from "../../lib/appState";
 import { usePaneRole } from "../../components/ui/Pane";
+import { ThreadPrDemandContext } from "../../state/thread-pr-demand";
 
 const subscribeNever = () => () => undefined;
 
@@ -34,8 +35,10 @@ function useVisibleClock(
   const focused = useIsFocused();
   // The sidebar's route stays unfocused under the page beside it.
   const inSidebar = usePaneRole() === "sidebar";
+  // A collapsed sidebar or a covered Home stays mounted, and reports here that it is not shown.
+  const paneShown = use(ThreadPrDemandContext);
   const appActive = useAppActive();
-  const ticking = enabled && (focused || inSidebar) && appActive;
+  const ticking = enabled && (focused || inSidebar) && paneShown && appActive;
   const readSnapshot = () => {
     const nowMs = clock.getSnapshot();
     return select ? select(nowMs) : nowMs;

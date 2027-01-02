@@ -1,5 +1,9 @@
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import { type FactoryGraphEdge, type FactoryGraphResponse } from "@t3tools/contracts/factory";
+import {
+  type FactoryGraphEdge,
+  type FactoryGraphResponse,
+  type FactoryTurn,
+} from "@t3tools/contracts/factory";
 import { describe, expect, it } from "vite-plus/test";
 import {
   clusterTone,
@@ -34,6 +38,7 @@ import {
   linkedFactoryProgress,
   listIndex,
   matchTaskProject,
+  mergeTaskPages,
   revealFilter,
   taskBand,
   taskCardLabel,
@@ -259,6 +264,84 @@ describe("Task graph", () => {
     ).toEqual([]);
     expect(taskPageRequest(input, null, last).shown.items).toEqual([]);
   });
+  it("never lets a cached detail overwrite a newer task, and fills in what its summary left out", () => {
+    const turn = (turnSeq: number, patch: Partial<FactoryTurn> = {}): FactoryTurn => ({
+      id: `turn-${turnSeq}`,
+      taskId: "agent",
+      turnSeq,
+      role: "execute",
+      brief: null,
+      threadId: null,
+      environmentId: null,
+      threadBookmarkMsgId: null,
+      reuseThread: false,
+      state: "ended",
+      ending: "handoff",
+      triggeredBy: null,
+      startedAt: stamp,
+      endedAt: stamp,
+      ...patch,
+    });
+    const detail = task("agent", {
+      detailLoaded: true,
+      status: "waiting",
+      humanQuestion: "Ship it?",
+      description: "The whole brief of the task",
+      starterPrompt: "Start here",
+      turnsTotal: 2,
+      turns: [turn(1), turn(2, { brief: "The whole turn brief", state: "active", ending: null })],
+      blockedBy: ["solo"],
+    });
+    const merge = (patch: Partial<Task>) => {
+      const merged = mergeTaskPages(
+        { ...graph(), nodes: [task("solo"), task("agent", patch)] },
+        [],
+        {
+          environmentId,
+          node: detail,
+          edges: [edge("solo", "agent")],
+        },
+      );
+      return {
+        node: merged.nodes.find((node) => node.id === "agent")!,
+        blocked: merged.edges.some(({ from, to }) => from === "solo" && to === "agent"),
+      };
+    };
+    const newer = merge({
+      revision: 3,
+      detailLoaded: false,
+      status: "ready",
+      humanQuestion: null,
+      owner: "teammate",
+      description: "The whole…",
+      turnsTotal: 3,
+      turns: [turn(2, { brief: "The whole turn…" }), turn(3, { state: "active", ending: null })],
+    });
+    expect(newer.blocked).toBe(false);
+    expect(newer.node).toMatchObject({
+      revision: 3,
+      status: "ready",
+      humanQuestion: null,
+      owner: "teammate",
+      description: "The whole brief of the task",
+      starterPrompt: "Start here",
+      // An edit must not save the older prompt as if it were current.
+      detailLoaded: false,
+    });
+    expect(newer.node.turns?.map(({ turnSeq, state, brief }) => [turnSeq, state, brief])).toEqual([
+      [1, "ended", null],
+      [2, "ended", "The whole turn brief"],
+      [3, "active", null],
+    ]);
+    expect(merge({ updatedAt: "2026-12-14T16:00:05Z", status: "ready" }).node.status).toBe("ready");
+    expect(merge({ turnsTotal: 3, status: "ready" }).node.status).toBe("ready");
+    for (const older of [{ revision: 1 }, {}]) {
+      const { node, blocked } = merge({ ...older, detailLoaded: false });
+      expect(node).toMatchObject({ status: "waiting", humanQuestion: "Ship it?" });
+      expect(blocked).toBe(true);
+    }
+  });
+
   it("shows only direct teammate dependencies of visible personal tasks until All owners is enabled", () => {
     const other = (id: string) => task(id, { owner: "teammate" });
     const data = {

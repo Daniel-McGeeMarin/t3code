@@ -32,6 +32,9 @@ import {
   threadListRowsAreEqual as sharedRowsAreEqual,
   partitionThreadList,
   resolveThreadListWokeAt,
+  threadListMinute,
+  withActiveMoreRow,
+  type ThreadListActiveMoreListItem,
   type ThreadListItem as SharedThreadListItem,
   type ThreadListLayout as SharedThreadListLayout,
   type ThreadListThreadRow,
@@ -53,6 +56,7 @@ import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 export type ThreadListRowItem =
   | FocusListItem
   | PersonalTaskListItem
+  | ThreadListActiveMoreListItem
   | (ThreadListThreadRow & { readonly item: ThreadListItem })
   | Exclude<SharedThreadListRowItem<PendingNewTask>, ThreadListThreadRow>;
 
@@ -65,10 +69,58 @@ export function isThreadListRowItem(value: { readonly type: string }): value is 
     value.type === "list-pending" ||
     value.type === "list-project-folder" ||
     value.type === "list-project-folder-more" ||
+    value.type === "list-active-more" ||
     value.type === "list-working-shelf" ||
     value.type === "list-snoozed-shelf" ||
     value.type === "list-settled-shelf"
   );
+}
+
+// `selectFocus` counts a chat as one being steered for this long after its user's message.
+const FOCUS_STEERING_MS = 120_000;
+
+const focusClockEdges: readonly {
+  readonly at: (thread: EnvironmentThreadShell) => string | null | undefined;
+  readonly afterMs: number;
+}[] = [
+  { at: (thread) => thread.snoozedUntil, afterMs: 0 },
+  { at: (thread) => thread.latestUserAuthoredMessageAt, afterMs: 0 },
+  { at: (thread) => thread.latestUserAuthoredMessageAt, afterMs: FOCUS_STEERING_MS },
+  {
+    at: ({ latestRun }) => latestRun?.startedAt ?? latestRun?.requestedAt,
+    afterMs: FOCUS_STEERING_MS,
+  },
+];
+
+/**
+ * When time alone last changed the Factory list, and when it next will. Nothing in the list
+ * depends on the clock between the two, so every minute in between can share one build.
+ */
+export function threadListFocusClock(
+  lists: readonly (readonly EnvironmentThreadShell[])[],
+  nowMs: number,
+): { readonly at: string; readonly next: number | null } {
+  let previous = Number.NEGATIVE_INFINITY;
+  let next = Number.POSITIVE_INFINITY;
+  for (const { at, afterMs } of focusClockEdges) {
+    // Shells hold UTC ISO strings, which sort as they are. Parsing thousands of them costs more.
+    const cutoff = new Date(nowMs - afterMs).toISOString();
+    let past = "";
+    let future = "";
+    for (const list of lists) {
+      for (const thread of list) {
+        const edge = at(thread);
+        if (!edge) continue;
+        if (edge <= cutoff) {
+          if (edge > past) past = edge;
+        } else if (future === "" || edge < future) future = edge;
+      }
+    }
+    if (past) previous = Math.max(previous, Date.parse(past) + afterMs);
+    if (future) next = Math.min(next, Date.parse(future) + afterMs);
+  }
+  const at = Number.isFinite(previous) ? previous : Number.isFinite(next) ? next - 1 : 0;
+  return { at: new Date(at).toISOString(), next: Number.isFinite(next) ? next : null };
 }
 
 export function resolveThreadListSnoozePresetsByEnvironment(
@@ -159,7 +211,33 @@ export interface ThreadListItem extends SharedThreadListItem {
   readonly factory?: FactoryRowState | undefined;
   /** What a Factory row adds under its lines, inside its own card. */
   readonly focusFooter?: ThreadListFocusFooter | undefined;
+  /** Takes the place of the row's time: a label, or what was left until `countdownAt`. */
   readonly countdown?: string | null;
+  /** The deadline `countdown` counts to. The row keeps the count current on its own. */
+  readonly countdownAt?: string | undefined;
+}
+
+/**
+ * A mounted row's time labels right now. The list is not rebuilt as minutes pass, so its rows
+ * read the clock themselves. `showsWake` is off where a heading shows one wake time for its rows.
+ */
+export function threadListRowLabels(
+  row: Pick<ThreadListItem, "thread" | "variant" | "snoozed" | "wokeAt" | "countdownAt">,
+  options: { readonly now: string; readonly showsWake: boolean },
+  resolve: MessageResolver,
+): { readonly timeLabel: string; readonly snoozeWakeLabelText: string | undefined } {
+  const countdown = focusCountdown(row.countdownAt ?? null, options.now, resolve)?.text;
+  if (countdown !== undefined)
+    return { timeLabel: countdown, snoozeWakeLabelText: options.showsWake ? countdown : undefined };
+  const [built] = buildSharedRows<PendingNewTask>({
+    items: [{ ...row, pinned: false, isLast: true }],
+    pendingTasks: [],
+    ...(options.showsWake ? { snoozeLabelNow: threadListMinute(options.now) } : {}),
+    resolve,
+  });
+  return built?.type === "list-thread"
+    ? { timeLabel: built.timeLabel, snoozeWakeLabelText: built.snoozeWakeLabelText }
+    : { timeLabel: "", snoozeWakeLabelText: undefined };
 }
 
 /**
@@ -171,7 +249,7 @@ export interface ThreadListFocusFooter {
   readonly row: FocusThreadRow;
 }
 
-/** Rows are rebuilt on every clock tick, so compare what the footer shows, not the row object. */
+/** Rows are rebuilt on every board update, so compare what the footer shows, not the row object. */
 function focusFootersEqual(
   a: ThreadListFocusFooter | undefined,
   b: ThreadListFocusFooter | undefined,
@@ -299,6 +377,7 @@ export function threadListRowsAreEqual(
         previous.item.lineupState === item.item.lineupState &&
         previous.item.rosterKey === item.item.rosterKey &&
         previous.item.rosterAction === item.item.rosterAction &&
+        previous.item.countdownAt === item.item.countdownAt &&
         factoryRowStatesEqual(previous.item.factory, item.item.factory) &&
         focusFootersEqual(previous.item.focusFooter, item.item.focusFooter)
       );
@@ -316,12 +395,13 @@ export function buildThreadListRowItems(
     readonly focus?: ThreadListLayout["focus"];
     readonly personal?: PersonalTaskSection;
     readonly items: ReadonlyArray<ThreadListItem>;
+    /** Threads the list leaves out past its window, offered by a "Show more" row. */
+    readonly hiddenCount?: number | undefined;
   },
 ): ThreadListRowItem[] {
   if (!input.focus) {
-    const rows = buildSharedRows(input);
-    const personal = personalTaskListItems(input.personal);
-    return personal.length ? [...personal, ...rows] : rows;
+    const rows = withActiveMoreRow(buildSharedRows(input), input.hiddenCount);
+    return [...personalTaskListItems(input.personal), ...rows];
   }
   const threadItems = buildSharedRows({ ...input, pendingTasks: [] });
   const { view, expanded, history } = input.focus;
@@ -437,6 +517,8 @@ export function buildThreadListItems(
         const { thread, receded, deadlineAt } = row;
         const focusWaiting = Boolean(focusWaitingReason(row));
         const taskDone = row.taskCompleted === true;
+        const countdown =
+          taskDone || row.badgeKind ? null : focusCountdown(deadlineAt, now, input.resolve);
         const focusFooter: ThreadListFocusFooter | undefined =
           row.badgeKind === "review"
             ? { kind: "brief", row }
@@ -467,8 +549,8 @@ export function buildThreadListItems(
           focusFooter,
           countdown: taskDone
             ? null
-            : ((row.badgeKind ? null : focusCountdown(deadlineAt, now, input.resolve)?.text) ??
-              (focusWaiting ? null : focusRowLabel(row, input.resolve))),
+            : (countdown?.text ?? (focusWaiting ? null : focusRowLabel(row, input.resolve))),
+          countdownAt: countdown && deadlineAt ? deadlineAt : undefined,
         };
       });
     }),

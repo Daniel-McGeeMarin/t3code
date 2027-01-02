@@ -18,23 +18,21 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   dependencyWaitLabel,
-  graphIndex,
+  domainCounts,
+  getCachedGraphIndex,
   isDependencyWaitingTask,
   mergeTaskPages,
-  graphResumeInput,
+  needsTaskDetail,
   graphSubject,
   initialGraphFilter,
   landmark,
   leverageLabel,
   linkedFactoryLabel,
   linkedFactoryProgress,
-  listIndex,
   listTask,
   matchTaskProject,
-  openBlockers,
   parentChat,
   phaseLabel,
-  inPipeline,
   revealFilter,
   taskBand,
   teammate,
@@ -50,12 +48,26 @@ import {
   type TaskNesting,
 } from "@t3tools/client-runtime/state/task-graph";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import { taskDomain, type FactoryGraphAction, type TaskDomain } from "@t3tools/contracts/factory";
+import {
+  taskDomain,
+  type FactoryGetTaskResult,
+  type FactoryGraphAction,
+  type FactoryGraphResponse,
+  type TaskDomain,
+} from "@t3tools/contracts/factory";
+import { taskAutonomy } from "@t3tools/client-runtime/state/factory-overview";
 import { EnvironmentId, ThreadId, type ProjectId } from "@t3tools/contracts/baseSchemas";
 import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useGT, useMessages } from "gt-react-native";
 import { rankTaskPickerItems } from "@t3tools/shared/factorySearch";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppBar } from "../../components/ui/AppBar";
@@ -64,7 +76,6 @@ import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { Button } from "../../components/ui/Button";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
-import { useNowMinuteMs } from "../../lib/clock";
 import { cn } from "../../lib/cn";
 import { uuidv4 } from "../../lib/uuid";
 import { TaskMarkdown } from "./TaskMarkdown";
@@ -73,30 +84,45 @@ import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus
 import {
   deadlineKind,
   flowNesting,
+  getCachedListIndex,
   lineupCandidate,
   lineupState,
   sliceOf,
   searchMatchesFor,
+  taskBlockers,
   type FlowFilter,
 } from "./taskGraphFlow";
 import { currentChat, needsRunDetail, nodeRun, runLabel } from "./factoryRun";
 import { FactoryDigestView } from "./FactoryDigestView";
 import { FactoryTaskDetails, TurnProgress } from "./FactoryTurns";
 import { FactoryDecisionCard } from "./FactoryDecisionCard";
-import { FactoryOverview } from "./FactoryOverview";
+import { FactoryOverview, getCachedOverview } from "./FactoryOverview";
 import type { ReportWindow } from "./FactoryReport";
-import { FactoryPageTabs, type FactoryPage, type FactoryTab } from "./FactoryPageTabs";
+import {
+  FactoryLayer,
+  FactoryPageTabs,
+  type FactoryPage,
+  type FactoryTab,
+} from "./FactoryPageTabs";
 import { useProgressDetail } from "./TaskGraphOwnership";
-import { Chip, FilterPill, TaskGraphTimeline } from "./TaskGraphTimeline";
-import type { Creation, GraphActions } from "./taskGraphActions";
+import { Chip, DeadlinePill, FilterPill, TaskGraphTimeline } from "./TaskGraphTimeline";
+import {
+  chatResumeInput,
+  openWorkChat,
+  warmTaskPress,
+  type Creation,
+  type GraphActions,
+} from "./taskGraphActions";
+import { graphReadOnly } from "./taskOwnership";
 import { useFactoryManager } from "./useFactoryManager";
 import { useFactoryLineup } from "./useFactoryRoster";
 import { FactorySearchExcerptLine, SearchHighlight } from "./factory-search-match";
 import { factorySearchExcerpt } from "./factoryHistory";
 import { useTaskPages } from "./useTaskPages";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentQuery, type EnvironmentQueryView } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { warmFactory } from "../../state/threadPrefetch";
 import {
   getComposerDraftSnapshot,
   isComposerDraftEmpty,
@@ -164,20 +190,71 @@ function ReportPane({
         const node = mess.taskId ? index.tasks.get(mess.taskId) : undefined;
         const run = node && nodeRun(node);
         if (!node || run?.state !== "waiting_human") return null;
+        const owner = teammate(node, index);
+        const chat = owner ? null : currentChat(run, environmentId);
         return (
           <FactoryDecisionCard
             task={run}
             environmentId={environmentId}
-            readOnly={actions.readOnly || !!teammate(node, index)}
+            readOnly={actions.readOnly || !!owner}
             busy={actions.disabled}
             submit={async (input) => !!(await actions.submit(input))}
             title={landmark(node)}
             onOpenTask={() => actions.pick(node.id)}
+            onOpenChat={chat ? () => openThread(chat) : undefined}
           />
         );
       }}
     />
   );
+}
+
+interface MergedGraph {
+  readonly pages: readonly Task[];
+  readonly detail: FactoryGetTaskResult | null;
+  readonly graph: FactoryGraphResponse;
+}
+const mergedGraphs = new WeakMap<FactoryGraphResponse, MergedGraph>();
+const noPages: readonly Task[] = [];
+
+/** `mergeTaskPages`, redone only when one of its parts changes, so its cached index holds too. */
+function mergedGraph(
+  base: FactoryGraphResponse,
+  pages: readonly Task[],
+  detail: FactoryGetTaskResult | null,
+) {
+  if (!pages.length && !detail) return base;
+  const cached = mergedGraphs.get(base);
+  if (cached?.pages === pages && cached.detail === detail) return cached.graph;
+  const graph = mergeTaskPages(base, pages, detail);
+  mergedGraphs.set(base, { pages, detail, graph });
+  return graph;
+}
+
+/** The filter that shows a task on the Tasks page. One that already does stays as it is. */
+function filterShowing(
+  task: Task,
+  index: GraphIndex,
+  filter: FlowFilter,
+  found: ReturnType<typeof searchMatchesFor>,
+): FlowFilter {
+  const listed = listTask(task);
+  // A task found by its chat alone matches no field. It is already listed, so the search stays.
+  const next =
+    found && visibleTask(listed, index, filter, new Set(Object.keys(found)))
+      ? filter
+      : revealFilter(listed, index, filter);
+  // A deadline or slice filter would hide a task opened from elsewhere, so it lifts for one that misses it.
+  const missesDeadline = !!filter.deadline && deadlineKind(task, Date.now()) !== filter.deadline;
+  const slice = sliceOf(next);
+  const missesSlice = !!slice && factorySlice(listed, getCachedListIndex(index)) !== slice;
+  return missesDeadline || missesSlice
+    ? {
+        ...next,
+        ...(missesDeadline ? { deadline: null } : {}),
+        ...(missesSlice ? { slice: null } : {}),
+      }
+    : next;
 }
 
 export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
@@ -199,6 +276,8 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ message: string; error: boolean } | null>(null);
   const [selected, setSelected] = useState<string | null>(nodeId ?? null);
+  // Opened at one task from a chat or the War Room: there is no Factory page behind it to go back to.
+  const [direct, setDirect] = useState(nodeId !== undefined);
   const [creation, setCreation] = useState<Creation | null>(null);
   const [filter, setFilter] = useState<FlowFilter>(initialGraphFilter);
   const [intake, setIntake] = useState(false);
@@ -207,19 +286,6 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   const [jumped, setJumped] = useState(false);
   const [windowHours, setWindowHours] = useState<ReportWindow>(24);
   const openThread = useOpenLinkedThread();
-  const base = query.data;
-  const summary =
-    base && selected
-      ? [...base.nodes, ...base.completedNodes].find((node) => node.id === selected)
-      : null;
-  const summaryRun = summary && nodeRun(summary);
-  const needsDetail =
-    !summary || summary.detailLoaded === false || (summaryRun?.state && needsRunDetail(summaryRun));
-  const detail = useEnvironmentQuery(
-    server && selected && needsDetail
-      ? focusEnvironment.getTask({ environmentId, input: { environmentId, nodeId: selected } })
-      : null,
-  );
   // Linked chats and ledger decisions are searched on the server, once typing pauses.
   const typed = filter.query?.trim() ?? "";
   const wanted = typed.length >= 2 ? typed : "";
@@ -232,48 +298,49 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   // An emptied field drops the search at once instead of after the pause.
   const q = wanted && asked;
   const searchPage = useTaskPages({ environmentId, q, status: "all" }, server && q ? "" : null);
-  const data = base ? mergeTaskPages(base, searchPage.items, detail.data) : null;
-  const index = data ? graphIndex(data) : null;
-  const displayIndex = index ? listIndex(index) : null;
-  const task = selected ? index?.tasks.get(selected) : null;
-  // Opening a task from Chats, or a linked Factory prerequisite, switches to the task's own tab.
-  const [revealed, setRevealed] = useState<string | null>(null);
-  const nowMs = useNowMinuteMs();
-  if (index && task && revealed !== task.id) {
-    setRevealed(task.id);
-    // A task found by its chat alone matches no field. It is already listed, so the search stays.
-    const found = searchMatchesFor(searchPage.matches, searchPage.settledQuery, filter.query);
-    const next =
-      found && visibleTask(listTask(task), index, filter, new Set(Object.keys(found)))
-        ? filter
-        : revealFilter(listTask(task), index, filter);
-    // A deadline or slice filter would hide a task opened from elsewhere, so it lifts for one that misses it.
-    const missesDeadline = !!filter.deadline && deadlineKind(task, nowMs) !== filter.deadline;
-    const slice = sliceOf(next);
-    const missesSlice =
-      !!slice && !!displayIndex && factorySlice(listTask(task), displayIndex) !== slice;
-    if (missesDeadline || missesSlice)
-      setFilter({
-        ...next,
-        ...(missesDeadline ? { deadline: null } : {}),
-        ...(missesSlice ? { slice: null } : {}),
-      });
-    else if (next !== filter) setFilter(next);
-  }
-  const readOnly =
-    !canOperate || server?.status !== "live" || data?.sources.checkin.status !== "fresh";
+  // The pages read the listed graph. Only the open task's own view waits for its detail.
+  const data = query.data ? mergedGraph(query.data, searchPage.items, null) : null;
+  const index = data ? getCachedGraphIndex(data) : null;
+  const summary = selected ? index?.tasks.get(selected) : undefined;
+  const summaryRun = summary && nodeRun(summary);
+  const needsDetail =
+    !summary || needsTaskDetail(summary) || (!!summaryRun?.state && needsRunDetail(summaryRun));
+  const detail = useEnvironmentQuery(
+    server && selected && needsDetail
+      ? focusEnvironment.getTask({ environmentId, input: { environmentId, nodeId: selected } })
+      : null,
+  );
+  const open = data && selected ? mergedGraph(data, noPages, detail.data) : null;
+  const openIndex = open ? getCachedGraphIndex(open) : null;
+  const task = selected ? openIndex?.tasks.get(selected) : undefined;
+  const displayIndex = openIndex ? getCachedListIndex(openIndex) : null;
+  // The list can learn of a newer revision than the fetched detail, whose prose is then out of date.
+  const outdated =
+    task && detail.data && task.detailLoaded === false
+      ? `${task.revision}:${task.updatedAt}`
+      : null;
+  const refreshDetail = useEffectEvent(() => detail.refresh());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Refetch the open task once for each revision the list learns of first.
+  useEffect(() => {
+    if (outdated !== null) refreshDetail();
+  }, [outdated]);
+  const readOnly = graphReadOnly(canOperate && server?.status === "live", data);
   const back = () => {
     if (creation) setCreation(null);
-    else if (selected) setSelected(null);
-    else if (intake) setIntake(false);
+    else if (selected && direct && navigation.canGoBack()) navigation.goBack();
+    else if (selected) {
+      setSelected(null);
+      setDirect(false);
+    } else if (intake) setIntake(false);
     else if (jumped) {
       setJumped(false);
       setView("overview");
     } else if (navigation.canGoBack()) navigation.goBack();
   };
+  const holdsBack = !!(creation || (selected && !direct) || intake || jumped);
   // Opening the chat below this screen pops it, which is a link and not a step back.
   const leaving = useRef(false);
-  usePreventRemove(!!(creation || selected || intake || jumped), ({ data }) => {
+  usePreventRemove(holdsBack, ({ data }) => {
     if (leaving.current) navigation.dispatch(data.action);
     else back();
   });
@@ -293,7 +360,20 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
     pick: (id) => {
       setSelected(id);
       setFeedback(null);
-      if (id) setIntake(false);
+      if (!id) return setDirect(false);
+      setIntake(false);
+      const from = openIndex ?? index;
+      const picked = from?.tasks.get(id);
+      // Back from the task lands on a Tasks page that lists it.
+      if (from && picked && !direct)
+        setFilter(
+          filterShowing(
+            picked,
+            from,
+            filter,
+            searchMatchesFor(searchPage.matches, searchPage.settledQuery, filter.query),
+          ),
+        );
     },
     create: (intent) => {
       setCreation(intent);
@@ -336,7 +416,7 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
       : creation.kind === "attach_child"
         ? "Add prerequisite"
         : gt`Add follow-up`
-    : task
+    : selected
       ? gt`Task details`
       : intake
         ? gt`Intake`
@@ -371,12 +451,13 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
     setFilter({ ...initialGraphFilter, slice });
     goDeeper("tasks");
   };
+  const overviewPage = view === "tasks" || view === "reports" ? null : view;
   return (
     <View className="flex-1 bg-screen">
       <AppBar
         title={label}
         subtitle={labels.get(environmentId)}
-        guardBack={!!(selected || creation || intake || jumped)}
+        guardBack={holdsBack}
         onBack={back}
         actions={
           covered || readOnly
@@ -420,133 +501,170 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
                 </Text>
               </Pressable>
             ) : null}
-            {creation ? (
-              <TaskEditor
-                creation={creation}
-                actions={actions}
-                index={index}
-                onCreated={(id, domainScope) => {
-                  // Stay in the world of the new task.
-                  setFilter({ ...initialGraphFilter, domainScope });
-                  setCreation(null);
-                  actions.pick(id);
-                }}
-              />
-            ) : selected && (!task || (needsDetail && !detail.data)) ? (
-              <Body>
-                <Text className="text-sm text-foreground-muted">
-                  {detail.error ?? gt`Loading tasks…`}
-                </Text>
-                {detail.error ? <Button label={gt`Retry`} onPress={detail.refresh} /> : null}
-              </Body>
-            ) : task && displayIndex ? (
-              <NativeInspector
-                key={task.id}
-                node={task}
-                actions={actions}
-                index={displayIndex}
-                nesting={flowNesting(displayIndex, filter)}
-              />
-            ) : intake ? (
-              <Body>
-                <Text className="text-sm text-foreground-muted">
-                  {data.intakeCount
-                    ? gt`Plan Triage sorts incoming tasks and handoffs in Factory.`
-                    : gt`Nothing waiting for triage.`}
-                </Text>
-                {data.intakeCount > 0 ? (
-                  <Button
-                    label={gt`Run Plan Triage`}
-                    tone="primary"
-                    fullWidth
-                    disabled={actions.disabled}
-                    onPress={() =>
-                      void actions.submit({ action: "triage", environmentId, requestId: uuidv4() })
+            <View className="flex-1">
+              {/* The pages keep their size under a task, so Back lands where the tap was. */}
+              {direct ? null : (
+                <FactoryLayer visible={!covered}>
+                  <FactoryPageTabs
+                    selected={tab}
+                    onSelect={goTo}
+                    counts={tabCounts(index, lineup.roster.filled)}
+                    alert={
+                      fleetMessReports(servers.filter((s) => s.environmentId === environmentId))[0]
+                        ?.kind ?? null
                     }
                   />
-                ) : null}
-                {data.nodes
-                  .filter((n) => n.triageState === "intake")
-                  .map((n) => (
-                    <TaskLink key={n.id} node={n} onPress={() => actions.pick(n.id)} />
-                  ))}
-              </Body>
-            ) : null}
-            {/* The overview stays mounted under a task, so Back lands where the tap was. */}
-            <View className={covered ? "hidden" : "flex-1"}>
-              <FactoryPageTabs
-                selected={tab}
-                onSelect={goTo}
-                alert={
-                  fleetMessReports(servers.filter((s) => s.environmentId === environmentId))[0]
-                    ?.kind ?? null
-                }
-              />
-              {servers.length > 1 ? (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  className="grow-0"
-                  contentContainerClassName="items-center gap-1.5 px-3"
-                >
-                  {servers.map((s) => (
-                    <FilterPill
-                      key={s.environmentId}
-                      label={labels.get(s.environmentId) ?? s.environmentId}
-                      active={s.environmentId === environmentId}
-                      onPress={() => {
-                        if (s.environmentId !== environmentId)
-                          navigation.dispatch(
-                            StackActions.push("TaskGraph", {
-                              environmentId: s.environmentId,
-                              explicit: true,
-                            }),
-                          );
-                      }}
-                    />
-                  ))}
-                </ScrollView>
-              ) : null}
-              {view === "reports" ? (
-                <ReportPane
-                  actions={actions}
-                  index={index}
-                  windowHours={windowHours}
-                  onWindowHours={setWindowHours}
-                />
-              ) : view === "tasks" ? (
-                <TaskGraphTimeline
-                  data={data}
-                  index={index}
-                  actions={actions}
-                  filter={filter}
-                  onFilter={setFilter}
-                  searchState={{
-                    matches: searchPage.matches,
-                    loading: searchPage.loading || wanted !== q,
-                    query: searchPage.settledQuery,
-                    more: searchPage.more,
-                  }}
-                  onIntake={() => setIntake(true)}
-                  onRefresh={query.refresh}
-                  refreshing={query.isPending}
-                />
-              ) : (
-                <FactoryOverview
-                  data={data}
-                  index={index}
-                  actions={actions}
-                  page={view}
-                  windowHours={windowHours}
-                  onWindowHours={setWindowHours}
-                  onSlice={jumpTo}
-                  onReport={() => goDeeper("reports")}
-                  onIntake={() => setIntake(true)}
-                  onLineup={() => goDeeper("lineup")}
-                  refreshing={query.isPending}
-                  onRefresh={query.refresh}
-                />
+                  {servers.length > 1 ? (
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      className="grow-0"
+                      contentContainerClassName="items-center gap-1.5 px-3"
+                    >
+                      {servers.map((s) => (
+                        <FilterPill
+                          key={s.environmentId}
+                          label={labels.get(s.environmentId) ?? s.environmentId}
+                          active={s.environmentId === environmentId}
+                          onPressIn={() => {
+                            if (s.environmentId !== environmentId) warmFactory(s.environmentId);
+                          }}
+                          onPress={() => {
+                            if (s.environmentId !== environmentId)
+                              navigation.dispatch(
+                                StackActions.push("TaskGraph", {
+                                  environmentId: s.environmentId,
+                                  explicit: true,
+                                }),
+                              );
+                          }}
+                        />
+                      ))}
+                    </ScrollView>
+                  ) : null}
+                  <View className="flex-1">
+                    <FactoryLayer overlay visible={overviewPage !== null}>
+                      <FactoryOverview
+                        data={data}
+                        index={index}
+                        actions={actions}
+                        page={overviewPage ?? "overview"}
+                        windowHours={windowHours}
+                        onWindowHours={setWindowHours}
+                        onSlice={jumpTo}
+                        onReport={() => goDeeper("reports")}
+                        onIntake={() => setIntake(true)}
+                        onLineup={() => goDeeper("lineup")}
+                        refreshing={query.isPending}
+                        onRefresh={query.refresh}
+                      />
+                    </FactoryLayer>
+                    {view === "reports" ? (
+                      <ReportPane
+                        actions={actions}
+                        index={index}
+                        windowHours={windowHours}
+                        onWindowHours={setWindowHours}
+                      />
+                    ) : view === "tasks" ? (
+                      <TaskGraphTimeline
+                        data={data}
+                        index={index}
+                        actions={actions}
+                        filter={filter}
+                        onFilter={setFilter}
+                        searchState={{
+                          matches: searchPage.matches,
+                          loading: searchPage.loading || wanted !== q,
+                          query: searchPage.settledQuery,
+                          more: searchPage.more,
+                        }}
+                        onIntake={() => setIntake(true)}
+                        onRefresh={query.refresh}
+                        refreshing={query.isPending}
+                      />
+                    ) : null}
+                  </View>
+                </FactoryLayer>
               )}
+              {covered ? (
+                <View className="absolute inset-0 bg-screen android:bg-thread-canvas">
+                  {/* A new task is written over the one it came from, which keeps its own edits. */}
+                  {selected ? (
+                    <FactoryLayer visible={!creation}>
+                      {task && displayIndex ? (
+                        <NativeInspector
+                          key={task.id}
+                          node={task}
+                          actions={actions}
+                          index={displayIndex}
+                          nesting={flowNesting(displayIndex, filter)}
+                          humanSeats={!!data.factoryHealth}
+                          detail={needsDetail ? detail : null}
+                        />
+                      ) : (
+                        <Body>
+                          <Text className="text-sm text-foreground-muted">
+                            {detail.error ?? gt`Loading tasks…`}
+                          </Text>
+                          {detail.error ? (
+                            <Button label={gt`Retry`} onPress={detail.refresh} />
+                          ) : null}
+                        </Body>
+                      )}
+                    </FactoryLayer>
+                  ) : intake && !creation ? (
+                    <Body>
+                      <Text className="text-sm text-foreground-muted">
+                        {data.intakeCount
+                          ? gt`Plan Triage sorts incoming tasks and handoffs in Factory.`
+                          : gt`Nothing waiting for triage.`}
+                      </Text>
+                      {data.intakeCount > 0 ? (
+                        <Button
+                          label={gt`Run Plan Triage`}
+                          tone="primary"
+                          fullWidth
+                          disabled={actions.disabled}
+                          onPress={() =>
+                            void actions.submit({
+                              action: "triage",
+                              environmentId,
+                              requestId: uuidv4(),
+                            })
+                          }
+                        />
+                      ) : null}
+                      <ShownRows
+                        items={data.nodes.filter((n) => n.triageState === "intake")}
+                        render={(n) => (
+                          <TaskLink
+                            key={n.id}
+                            node={n}
+                            environmentId={environmentId}
+                            onPress={() => actions.pick(n.id)}
+                          />
+                        )}
+                      />
+                    </Body>
+                  ) : null}
+                  {creation ? (
+                    <View className="absolute inset-0 bg-screen android:bg-thread-canvas">
+                      <TaskEditor
+                        creation={creation}
+                        actions={actions}
+                        index={index}
+                        onCreated={(id, domainScope) => {
+                          actions.pick(id);
+                          // Stay in the world of the new task.
+                          setFilter({ ...initialGraphFilter, domainScope });
+                          setCreation(null);
+                        }}
+                      />
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
             </View>
           </>
         )}
@@ -555,6 +673,19 @@ export function TaskGraphScreen({ route }: StaticScreenProps<GraphTarget>) {
   );
 }
 
+/** What each tab lists right now: live agents and releases, filled slots, and open tasks. */
+function tabCounts(index: GraphIndex, lineup: number) {
+  const { running, shipping } = getCachedOverview(index);
+  const open = domainCounts(getCachedListIndex(index), initialGraphFilter);
+  return {
+    live: running.length + shipping.length,
+    lineup,
+    tasks: open.factory,
+    personal: open.personal,
+  };
+}
+
+/** A page that scrolls, with its few main actions pinned under it. */
 function Body({ children, footer }: { children: ReactNode; footer?: ReactNode }) {
   const insets = useSafeAreaInsets();
   return (
@@ -757,43 +888,88 @@ function Field({
 }
 function TaskLink({
   node,
+  environmentId,
   status,
   waitingBlockers,
   onPress,
+  onDetails,
 }: {
   node: Task;
+  environmentId: EnvironmentId;
   status?: string;
   waitingBlockers?: number | undefined;
   onPress: () => void;
+  /** Set where the row itself opens the task's chat. */
+  onDetails?: (() => void) | undefined;
 }) {
   const run = nodeRun(node);
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={[node.title, run ? runLabel(run, waitingBlockers) : status]
-        .filter(Boolean)
-        .join(" · ")}
-      onPress={onPress}
-      className="min-h-[44px] flex-row items-center gap-2 rounded-xl bg-secondary px-3 py-3 active:opacity-70"
-    >
-      <SymbolView
-        name={taskSymbols[taskIcon(node)]}
-        size={16}
-        tintColorClassName="accent-foreground-muted"
-      />
-      <View className="min-w-0 flex-1 gap-1">
-        <Text className="text-sm text-foreground">{node.title}</Text>
-        {run ? <TurnProgress task={run} waitingBlockers={waitingBlockers} /> : null}
-      </View>
-      {!run && status ? (
-        <Text numberOfLines={1} className="max-w-[40%] text-xs text-foreground-muted">
-          {status}
-        </Text>
+    <View className="flex-row items-center rounded-xl bg-secondary">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={[node.title, run ? runLabel(run, waitingBlockers) : status]
+          .filter(Boolean)
+          .join(" · ")}
+        accessibilityHint={onDetails ? "Opens the task’s chat" : undefined}
+        {...warmTaskPress(environmentId, node.id)}
+        onPress={onPress}
+        className="min-h-[44px] min-w-0 flex-1 flex-row items-center gap-2 px-3 py-3 active:opacity-70"
+      >
+        <SymbolView
+          name={taskSymbols[taskIcon(node)]}
+          size={16}
+          tintColorClassName="accent-foreground-muted"
+        />
+        <View className="min-w-0 flex-1 gap-1">
+          <Text className="text-sm text-foreground">{node.title}</Text>
+          {run ? <TurnProgress task={run} waitingBlockers={waitingBlockers} /> : null}
+        </View>
+        {!run && status ? (
+          <Text numberOfLines={1} className="max-w-[40%] text-xs text-foreground-muted">
+            {status}
+          </Text>
+        ) : null}
+        <SymbolView
+          name={onDetails ? "bubble.left" : "chevron.right"}
+          size={13}
+          tintColorClassName="accent-foreground-muted"
+        />
+      </Pressable>
+      {onDetails ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Open task: ${landmark(node)}`}
+          className="size-[44px] items-center justify-center active:opacity-60"
+          onPress={onDetails}
+        >
+          <SymbolView name="info.circle" size={15} tintColorClassName="accent-foreground-muted" />
+        </Pressable>
       ) : null}
-      <SymbolView name="chevron.right" size={13} tintColorClassName="accent-foreground-muted" />
-    </Pressable>
+    </View>
   );
 }
+
+const SHOWN_ROWS = 8;
+
+/** A list inside a longer page. It mounts a first few rows, and the rest when asked. */
+function ShownRows<T>({ items, render }: { items: readonly T[]; render: (item: T) => ReactNode }) {
+  const [limit, setLimit] = useState(SHOWN_ROWS);
+  const hidden = items.length - limit;
+  return (
+    <>
+      {items.slice(0, limit).map(render)}
+      {hidden > 0 ? (
+        <Button
+          size="compact"
+          tone="text"
+          label={`Show ${Math.min(hidden, 4 * SHOWN_ROWS)} more`}
+          onPress={() => setLimit(limit + 4 * SHOWN_ROWS)}
+        />
+      ) : null}
+    </>
+  );
+}
+
 function TaskChoices({
   title,
   options,
@@ -809,7 +985,7 @@ function TaskChoices({
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState("");
   // Best match first: several words, a typo, an id, a brief or a landmark all find a task.
-  const now = useNowMinuteMs();
+  const [now, setNow] = useState(0);
   const found = open ? rankTaskPickerItems(options, filter, now) : [];
   const listed = new Set(found.map(({ item }) => item.id));
   // A chosen task stays listed when the search no longer finds it.
@@ -825,7 +1001,10 @@ function TaskChoices({
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
         className="min-h-[44px] flex-row items-center justify-between gap-2 active:opacity-60"
-        onPress={() => setOpen(!open)}
+        onPress={() => {
+          setNow(Date.now());
+          setOpen(!open);
+        }}
       >
         <Text className="shrink text-sm font-t3-medium text-foreground">{title}</Text>
         <SymbolView
@@ -835,34 +1014,37 @@ function TaskChoices({
         />
       </Pressable>
       {open ? <Field label={gt`Find a task`} value={filter} onChange={setFilter} /> : null}
-      {rows.map(({ item: node, ranges, hint }) => {
-        const excerpt = factorySearchExcerpt(hint);
-        return (
-          <Pressable
-            key={node.id}
-            accessibilityRole="checkbox"
-            accessibilityState={{ checked: selected.includes(node.id) }}
-            className="min-h-[44px] flex-row items-center gap-2 rounded-lg px-1 py-2 active:bg-secondary"
-            onPress={() => onSelect(node.id)}
-          >
-            <SymbolView
-              name={selected.includes(node.id) ? "checkmark.circle.fill" : "circle"}
-              size={17}
-              tintColorClassName="accent-primary"
-            />
-            <View className="min-w-0 shrink gap-0.5">
-              <Text className="text-sm text-foreground">
-                <SearchHighlight
-                  text={landmark(node)}
-                  ranges={ranges}
-                  className="text-sm text-foreground"
-                />
-              </Text>
-              {excerpt ? <FactorySearchExcerptLine excerpt={excerpt} /> : null}
-            </View>
-          </Pressable>
-        );
-      })}
+      <ShownRows
+        items={rows}
+        render={({ item: node, ranges, hint }) => {
+          const excerpt = factorySearchExcerpt(hint);
+          return (
+            <Pressable
+              key={node.id}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: selected.includes(node.id) }}
+              className="min-h-[44px] flex-row items-center gap-2 rounded-lg px-1 py-2 active:bg-secondary"
+              onPress={() => onSelect(node.id)}
+            >
+              <SymbolView
+                name={selected.includes(node.id) ? "checkmark.circle.fill" : "circle"}
+                size={17}
+                tintColorClassName="accent-primary"
+              />
+              <View className="min-w-0 shrink gap-0.5">
+                <Text className="text-sm text-foreground">
+                  <SearchHighlight
+                    text={landmark(node)}
+                    ranges={ranges}
+                    className="text-sm text-foreground"
+                  />
+                </Text>
+                {excerpt ? <FactorySearchExcerptLine excerpt={excerpt} /> : null}
+              </View>
+            </Pressable>
+          );
+        }}
+      />
     </View>
   );
 }
@@ -1024,24 +1206,54 @@ function TaskEditor({
     </Body>
   );
 }
-function Detail({ title, body }: { title: string; body: string }) {
+type MarkdownLinks = Omit<ComponentProps<typeof TaskMarkdown>, "text">;
+const LONG_TEXT = 1_200;
+
+/** A titled piece of Markdown. A long one shows its opening until a person asks for the rest. */
+function Detail({ title, body, links }: { title: string; body: string; links: MarkdownLinks }) {
+  const [all, setAll] = useState(false);
+  const long = body.length > LONG_TEXT * 1.5;
+  // Cut between paragraphs where one ends near the limit, so no list or code block is split.
+  const cut = long ? body.lastIndexOf("\n\n", LONG_TEXT) : 0;
+  const folds = long && cut > LONG_TEXT / 3;
   return (
     <View className="gap-1">
       <Text className="text-xs font-t3-medium text-foreground-muted">{title}</Text>
-      <TaskMarkdown text={body} />
+      <TaskMarkdown text={folds && !all ? body.slice(0, cut) : body} {...links} />
+      {folds ? (
+        <Button
+          size="compact"
+          tone="text"
+          label={all ? "Show less" : "Show all"}
+          onPress={() => setAll(!all)}
+        />
+      ) : null}
     </View>
   );
 }
-function ReportViewer({ node, environmentId }: { node: Task; environmentId: EnvironmentId }) {
+function ReportViewer({
+  node,
+  environmentId,
+  links,
+}: {
+  node: Task;
+  environmentId: EnvironmentId;
+  links: MarkdownLinks;
+}) {
   const gt = useGT();
+  // The Factory keeps no separate report for its own tasks, so asking for one always fails.
+  const stored = !node.factoryTask && !node.state;
   const query = useEnvironmentQuery(
-    focusEnvironment.graphReport({ environmentId, input: { environmentId, nodeId: node.id } }),
+    stored
+      ? focusEnvironment.graphReport({ environmentId, input: { environmentId, nodeId: node.id } })
+      : null,
   );
   const report = query.data;
   const [full, setFull] = useState(false);
   const markdown =
     (report && (!full && report.tier !== "1m" ? report.summary : report.body)) ||
     node.reportSummary;
+  if (!markdown && !stored) return null;
   return (
     <View className="gap-2 rounded-2xl border border-border bg-secondary/40 p-3">
       <Text className="text-sm font-t3-medium text-foreground">
@@ -1059,8 +1271,14 @@ function ReportViewer({ node, environmentId }: { node: Task; environmentId: Envi
           onSelect={(v) => setFull(v === "full")}
         />
       ) : null}
-      {markdown ? <TaskMarkdown text={markdown} /> : null}
-      {report?.verifiedStatus ? <Detail title={gt`Verified`} body={report.verifiedStatus} /> : null}
+      {markdown ? (
+        <TaskMarkdown text={markdown} {...links} />
+      ) : query.error ? null : (
+        <Text className="text-sm text-foreground-muted">Loading the report…</Text>
+      )}
+      {report?.verifiedStatus ? (
+        <Detail title={gt`Verified`} body={report.verifiedStatus} links={links} />
+      ) : null}
       {report?.safeToClose != null ? (
         <Text
           className={
@@ -1143,11 +1361,14 @@ function BarButton({
   label,
   tone = "secondary",
   disabled = false,
+  expanded,
   onPress,
 }: {
   label: string;
   tone?: "primary" | "secondary";
   disabled?: boolean;
+  /** Set for a button that shows or hides more of them. */
+  expanded?: boolean;
   onPress: () => void;
 }) {
   return (
@@ -1155,7 +1376,7 @@ function BarButton({
       accessibilityRole="button"
       accessibilityLabel={label}
       disabled={disabled}
-      accessibilityState={{ disabled }}
+      accessibilityState={{ disabled, ...(expanded === undefined ? {} : { expanded }) }}
       className={cn(
         "min-h-[44px] min-w-0 flex-1 items-center justify-center rounded-full px-2 active:opacity-70",
         disabled
@@ -1185,19 +1406,76 @@ function BarButton({
   );
 }
 
+const relations = ["depends", "blocks", "parent", "retires"] as const;
+
+/** The pickers that link a task to others. Every open task is a candidate, so they list on demand. */
+function LinkEditor({ node, index, actions }: { node: Task; index: GraphIndex; actions: Actions }) {
+  const gt = useGT();
+  const incoming = index.incoming.get(node.id) ?? [];
+  const outgoing = index.outgoing.get(node.id) ?? [];
+  const candidates = [...index.tasks.values()].filter(
+    (n) => n.id !== node.id && !teammate(n, index) && taskBand(n) !== "completed",
+  );
+  const titles = {
+    depends: gt`Depends on`,
+    blocks: "Unlocks",
+    parent: gt`Parent`,
+    retires: gt`Retires`,
+  };
+  return (
+    <View className="gap-2">
+      {relations.map((relation) => {
+        if (relation === "parent" && node.parentId) return null;
+        const upstream = relation === "depends";
+        const kind = upstream ? "blocks" : relation;
+        const linked = new Set(
+          upstream
+            ? incoming.filter((l) => l.kind === kind).map((l) => l.from)
+            : outgoing.filter((l) => l.kind === kind).map((l) => l.to),
+        );
+        return (
+          <TaskChoices
+            key={relation}
+            title={titles[relation]}
+            selected={[]}
+            options={candidates.filter((n) => !linked.has(n.id))}
+            onSelect={(id) => {
+              const other = index.tasks.get(id);
+              if (!other) return;
+              void actions.submit({
+                ...graphSubject(actions.environmentId, upstream ? other : node),
+                action: "link",
+                edgeKind: kind,
+                targetNodeId: upstream ? node.id : id,
+              });
+            }}
+          />
+        );
+      })}
+    </View>
+  );
+}
+
 function NativeInspector({
   node,
   index,
   nesting,
   actions,
+  humanSeats,
+  detail,
 }: {
   node: Task;
   index: GraphIndex;
   nesting: TaskNesting;
   actions: Actions;
+  /** The Factory launches autonomous work itself, so the lineup seats a person's focus only. */
+  humanSeats: boolean;
+  /** The rest of a task that opened from its summary. Null when the summary was whole. */
+  detail: Pick<EnvironmentQueryView<unknown>, "data" | "error" | "isPending" | "refresh"> | null;
 }) {
   const gt = useGT();
   const m = useMessages();
+  const navigation = useNavigation();
   const progressDetail = useProgressDetail();
   const { environmentId, disabled } = actions;
   const owner = teammate(node, index);
@@ -1209,6 +1487,9 @@ function NativeInspector({
   const [reporting, setReporting] = useState(false);
   const [editLinks, setEditLinks] = useState(false);
   const [showContext, setShowContext] = useState(false);
+  const [moreActions, setMoreActions] = useState(false);
+  // A summary leaves the prompt out, so editing it would save over text nobody has seen.
+  const partial = node.detailLoaded === false;
   const prompt = draft?.prompt ?? node.starterPrompt ?? "";
   const changed = prompt !== (node.starterPrompt ?? "");
   const obsolete = changed && draft?.revision !== node.revision;
@@ -1216,7 +1497,8 @@ function NativeInspector({
   const projectId = matchTaskProject(node.project, projects, chosen);
   const leverage = leverageLabel(node, index, m);
   const factory = linkedFactoryProgress(node, index);
-  const blockers = openBlockers(node, index, nesting).length;
+  const dependencies = taskBlockers(node, index, nesting);
+  const blockers = dependencies.length;
   const phase = taskPhase(node, blockers > 0);
   const done = phase === "completed";
   const subtasks = nesting.subtasks.get(node.id) ?? [];
@@ -1233,7 +1515,9 @@ function NativeInspector({
   const { lineup } = actions;
   const rosterKey = taskRosterKey(node.id);
   // Every open Factory task of the user's own can take a slot, queued or not.
-  const slot = lineupCandidate(node, index.primaryOwner) ? lineupState(node, lineup.roster) : null;
+  const slot = lineupCandidate(node, index.primaryOwner, humanSeats)
+    ? lineupState(node, lineup.roster)
+    : null;
   const inLineup = domain === "factory" && lineup.roster.keys.has(rosterKey);
   const queued =
     Boolean(node.queueTopAt) ||
@@ -1254,7 +1538,10 @@ function NativeInspector({
       ...subject,
       ...(owner
         ? { action: "discuss" as const, requestId }
-        : { action: "start" as const, starterPrompt: prompt.trim() || null }),
+        : {
+            action: "start" as const,
+            ...(partial ? {} : { starterPrompt: prompt.trim() || null }),
+          }),
       ...(projectId ? { projectId } : {}),
     });
     if (result?.threadId)
@@ -1264,6 +1551,13 @@ function NativeInspector({
       );
   };
   const links = [...(index.incoming.get(node.id) ?? []), ...(index.outgoing.get(node.id) ?? [])];
+  // The agent graph already draws the unfinished tasks around a Factory task.
+  const listedLinks = links.filter((edge) => {
+    const other = index.tasks.get(edge.to === node.id ? edge.from : edge.to);
+    return (
+      other && (!run || editLinks || edge.kind !== "blocks" || taskBand(other) === "completed")
+    );
+  });
   const workspace =
     projects.length > 1 ? (
       <ChoiceRow
@@ -1273,25 +1567,27 @@ function NativeInspector({
         onSelect={setChosen}
       />
     ) : null;
-  const alternatives = [...index.tasks.values()].filter(
-    (n) => n.id !== node.id && !teammate(n, index) && taskBand(n) !== "completed",
-  );
   const run = nodeRun(node);
   const ready = run?.state === "ready" || run?.state === "unstarted";
   const chat = currentChat(run ?? node, environmentId);
   const canStart = !owner && !readOnly && !done && !parked && (ready || (!run?.state && !chat));
-  const resume = !readOnly && !run?.state && graphResumeInput(environmentId, node);
+  // The Factory launches an autonomous task from its saved prompt, so an unsaved edit would be lost.
+  const saveFirst = !!run?.state && taskAutonomy(node) === "auto" && changed;
+  const markdown: MarkdownLinks = {
+    environmentId,
+    onOpenTask: actions.pick,
+    onOpenThread: actions.open,
+  };
   const openChat =
     !owner && chat ? (
       <Button
         label={gt`Open agent chat`}
         icon="bubble.left"
         fullWidth
-        disabled={!!resume && actions.disabled}
-        onPress={async () => {
-          if (resume && !(await actions.submit(resume))) return;
-          actions.open(chat);
-        }}
+        tone={canStart ? "secondary" : "primary"}
+        // Opening a settled chat resumes it, which a busy or read-only Factory cannot do.
+        disabled={actions.disabled && !!chatResumeInput(node, chat, actions)}
+        onPress={() => void openWorkChat(node, chat, actions)}
       />
     ) : null;
   const go =
@@ -1316,43 +1612,61 @@ function NativeInspector({
         {/* A task queued for another turn keeps the chat of its last one within reach. */}
         {openChat}
         <Text className="text-center text-xs text-foreground-muted">
-          {node.blockedBy.length
+          {blockers
             ? gt`Finish the prerequisites first.`
-            : prompt.trim()
-              ? gt`Sends the prompt and context.`
-              : gt`Opens a draft for you to send.`}
+            : saveFirst
+              ? "Save the edited prompt before starting."
+              : run?.state
+                ? "Start queues the next turn."
+                : prompt.trim() || (partial && node.hasStarterPrompt)
+                  ? gt`Sends the prompt and context.`
+                  : gt`Opens a draft for you to send.`}
         </Text>
         <Button
           label={phase === "starting" ? gt`Resume start` : gt`Start agent`}
           tone="primary"
           fullWidth
           onPress={() => void start()}
-          disabled={disabled || obsolete || node.blockedBy.length > 0}
+          disabled={disabled || obsolete || saveFirst || blockers > 0}
         />
       </>
     ) : (
       openChat
     );
-  const originChat =
-    node.origin?.threadId &&
-    node.origin.threadId !== (node.execution?.threadId ?? node.threadId) ? (
-      <Button
-        label={node.origin.kind === "incident" ? gt`Open War Room` : gt`Open origin chat`}
-        icon="bubble.left"
-        fullWidth
-        onPress={() =>
-          actions.open({
-            environmentId:
-              (node.origin?.environmentId as EnvironmentId | undefined) ?? environmentId,
-            threadId: node.origin?.threadId as import("@t3tools/contracts/baseSchemas").ThreadId,
-          })
+  const { origin } = node;
+  const fromIncident = origin?.kind === "incident" || node.kind === "incident" || node.isEmergency;
+  const originThread =
+    origin?.threadId && origin.threadId !== (node.execution?.threadId ?? node.threadId)
+      ? {
+          environmentId: origin.environmentId
+            ? EnvironmentId.make(origin.environmentId)
+            : environmentId,
+          threadId: ThreadId.make(origin.threadId),
         }
-      />
-    ) : node.origin?.kind === "system" || node.origin?.kind === "legacy" ? (
-      <Text className="text-center text-xs text-foreground-muted">
-        {node.origin.kind === "system" ? gt`Automated task` : gt`Origin not recorded`}
-      </Text>
-    ) : null;
+      : null;
+  const originLink = fromIncident ? (
+    <Button
+      label={gt`Open War Room`}
+      icon="exclamationmark.shield"
+      fullWidth
+      onPress={() =>
+        navigation.navigate("CustomerWatch", {
+          incidentId: origin?.incidentKey ?? node.incidentKey ?? node.id,
+        })
+      }
+    />
+  ) : originThread ? (
+    <Button
+      label={gt`Open origin chat`}
+      icon="bubble.left"
+      fullWidth
+      onPress={() => actions.open(originThread)}
+    />
+  ) : origin?.kind === "system" || origin?.kind === "legacy" ? (
+    <Text className="text-xs text-foreground-muted">
+      {origin.kind === "system" ? gt`Automated task` : gt`Origin not recorded`}
+    </Text>
+  ) : null;
   const lifecycle =
     !done && !readOnly ? (
       <>
@@ -1422,27 +1736,56 @@ function NativeInspector({
               onPress={() => void actions.submit({ ...subject, action: "bump" })}
             />
           )}
-          <BarButton
-            label={gt`Mark done`}
-            tone={canStart ? "secondary" : "primary"}
-            disabled={disabled}
-            onPress={() => act("done")}
-          />
         </View>
       </>
     ) : null;
+  const manage = !done && !readOnly;
   return (
     <Body
       footer={
-        go || lifecycle ? (
+        go || manage ? (
           <>
-            {lifecycle}
+            {manage && moreActions ? lifecycle : null}
             {go}
-            {originChat}
+            {manage ? (
+              <View className="flex-row gap-2">
+                <BarButton
+                  label={gt`Mark done`}
+                  tone={go ? "secondary" : "primary"}
+                  disabled={disabled}
+                  onPress={() => act("done")}
+                />
+                <BarButton
+                  label={moreActions ? "Fewer actions" : "More actions"}
+                  expanded={moreActions}
+                  onPress={() => setMoreActions(!moreActions)}
+                />
+              </View>
+            ) : null}
           </>
         ) : undefined
       }
     >
+      {detail && !detail.data && (partial || detail.error) ? (
+        <View className="min-h-[44px] flex-row items-center gap-2 rounded-xl bg-secondary py-1 pr-1.5 pl-3">
+          <Text
+            accessibilityLiveRegion="polite"
+            className="min-w-0 flex-1 text-[13px] leading-[18px] text-foreground-muted"
+          >
+            {detail.error
+              ? `Showing the summary. ${detail.error}`
+              : "Loading the full task. This is its summary."}
+          </Text>
+          {detail.error ? (
+            <Button
+              size="compact"
+              label={gt`Retry`}
+              loading={detail.isPending}
+              onPress={detail.refresh}
+            />
+          ) : null}
+        </View>
+      ) : null}
       <View className="gap-1.5">
         <View className="flex-row items-center gap-2">
           <SymbolView
@@ -1478,20 +1821,29 @@ function NativeInspector({
               : phase === "blocked" && isDependencyWaitingTask(node, blockers)
                 ? dependencyWaitLabel(blockers)
                 : taskStatusLabel(node, { phase, blockers }, m),
-            run?.state ? null : progressDetail(node, true),
+            // A release in flight shows its own stage below, in more detail than this would.
+            progressDetail(run?.delivery?.phase ? { ...node, deliveryStage: null } : node, true),
             canMoveDomain ? null : taskDomainLabel(domain, m),
             leverage,
-            inPipeline(node) ? gt`Factory` : node.project,
-            node.doneAt ? focusTime(node.doneAt, true) : null,
+            node.project,
+            done
+              ? node.doneAt && focusTime(node.doneAt, true)
+              : node.deadlineAt && `Due ${focusTime(node.deadlineAt, true)}`,
           ]
             .filter(Boolean)
             .join("  ·  ")}
         </Text>
-        {slotStatus ? (
-          <Text className="self-start rounded-full bg-secondary px-2 py-0.5 text-xs font-t3-medium text-foreground">
-            {slotStatus}
-          </Text>
+        {slotStatus || (!done && node.deadlineAt) ? (
+          <View className="flex-row flex-wrap items-center gap-1.5">
+            {slotStatus ? (
+              <Text className="overflow-hidden rounded-full bg-secondary px-2 py-0.5 text-xs font-t3-medium text-foreground">
+                {slotStatus}
+              </Text>
+            ) : null}
+            <DeadlinePill task={node} />
+          </View>
         ) : null}
+        {originLink}
       </View>
       {run ? (
         <FactoryTaskDetails
@@ -1506,11 +1858,7 @@ function NativeInspector({
             const other = index.tasks.get(id);
             return other && landmark(other);
           }}
-          links={taskNeighbors(
-            node,
-            (id) => index.tasks.get(id),
-            openBlockers(node, index, nesting),
-          )}
+          links={taskNeighbors(node, (id) => index.tasks.get(id), dependencies)}
           submit={async (input) => !!(await actions.submit(input))}
           onOpen={actions.open}
           onPickTask={actions.pick}
@@ -1573,28 +1921,37 @@ function NativeInspector({
           <Text className="text-xs font-t3-medium text-foreground-muted">
             {gt`Subtasks ${{ done: subtasks.filter((t) => taskBand(t) === "completed").length }}/${{ total: subtasks.length }}`}
           </Text>
-          {subtasks.map((subtask) => {
-            const waits = openBlockers(subtask, index, nesting).length;
-            const subtaskPhase = taskPhase(subtask, waits > 0);
-            const waitingBlockers = isDependencyWaitingTask(subtask, waits) ? waits : undefined;
-            return (
-              <TaskLink
-                key={subtask.id}
-                node={subtask}
-                waitingBlockers={waitingBlockers}
-                status={
-                  subtaskPhase === "blocked" && waitingBlockers
-                    ? dependencyWaitLabel(waitingBlockers)
-                    : taskStatusLabel(
-                        subtask,
-                        { phase: subtaskPhase, blockers: waits, short: true },
-                        m,
-                      )
-                }
-                onPress={() => actions.pick(subtask.id)}
-              />
-            );
-          })}
+          <ShownRows
+            items={subtasks}
+            render={(subtask) => {
+              const waits = taskBlockers(subtask, index, nesting).length;
+              const subtaskPhase = taskPhase(subtask, waits > 0);
+              const waitingBlockers = isDependencyWaitingTask(subtask, waits) ? waits : undefined;
+              const subChat = teammate(subtask, index)
+                ? null
+                : currentChat(nodeRun(subtask) ?? subtask, environmentId);
+              const inspect = () => actions.pick(subtask.id);
+              return (
+                <TaskLink
+                  key={subtask.id}
+                  node={subtask}
+                  environmentId={environmentId}
+                  waitingBlockers={waitingBlockers}
+                  status={
+                    subtaskPhase === "blocked" && waitingBlockers
+                      ? dependencyWaitLabel(waitingBlockers)
+                      : taskStatusLabel(
+                          subtask,
+                          { phase: subtaskPhase, blockers: waits, short: true },
+                          m,
+                        )
+                  }
+                  onPress={subChat ? () => void openWorkChat(subtask, subChat, actions) : inspect}
+                  onDetails={subChat ? inspect : undefined}
+                />
+              );
+            }}
+          />
         </View>
       ) : null}
       {factory ? (
@@ -1604,24 +1961,28 @@ function NativeInspector({
             <FactoryProgress progress={factory} />
           </View>
           {/* Opening a Factory task switches the graph to the Factory tab. */}
-          {factory.nodes.map((linked) => (
-            <TaskLink
-              key={linked.id}
-              node={linked}
-              status={phaseLabel(taskPhase(linked), m)}
-              onPress={() => actions.pick(linked.id)}
-            />
-          ))}
+          <ShownRows
+            items={factory.nodes}
+            render={(linked) => (
+              <TaskLink
+                key={linked.id}
+                node={linked}
+                environmentId={environmentId}
+                status={phaseLabel(taskPhase(linked), m)}
+                onPress={() => actions.pick(linked.id)}
+              />
+            )}
+          />
         </View>
       ) : null}
       {!ready && node.description ? (
-        <Detail title={gt`Description`} body={node.description} />
+        <Detail title={gt`Description`} body={node.description} links={markdown} />
       ) : null}
       {!ready && node.acceptance ? (
-        <Detail title={gt`Acceptance criteria`} body={node.acceptance} />
+        <Detail title={gt`Acceptance criteria`} body={node.acceptance} links={markdown} />
       ) : null}
       {node.reportRef || node.reportSummary || ((done || phase === "review") && node.threadId) ? (
-        <ReportViewer node={node} environmentId={environmentId} />
+        <ReportViewer node={node} environmentId={environmentId} links={markdown} />
       ) : null}
       {node.proposedPrereqs.length ? (
         <View className="gap-2 rounded-xl bg-warning/10 p-3">
@@ -1643,7 +2004,7 @@ function NativeInspector({
       ) : null}
       {done || readOnly ? (
         prompt ? (
-          <Detail title={gt`Starter prompt`} body={prompt} />
+          <Detail title={gt`Starter prompt`} body={prompt} links={markdown} />
         ) : null
       ) : (
         <>
@@ -1654,8 +2015,15 @@ function NativeInspector({
               setDraft({ prompt: value, revision: draft?.revision ?? node.revision })
             }
             multiline
+            readOnly={partial}
           />
-          {changed ? (
+          {partial ? (
+            <Text className="text-xs text-foreground-muted">
+              {detail?.error
+                ? "The prompt can be edited once the full task loads."
+                : "Loading the full prompt…"}
+            </Text>
+          ) : changed ? (
             obsolete ? (
               <Button label={gt`Task changed. Reload prompt`} onPress={() => setDraft(null)} />
             ) : (
@@ -1686,57 +2054,61 @@ function NativeInspector({
             label={gt`Context packet`}
             onPress={() => setShowContext(!showContext)}
           />
-          {showContext ? <TaskMarkdown text={node.contextPacket} /> : null}
+          {showContext ? <TaskMarkdown text={node.contextPacket} {...markdown} /> : null}
         </View>
       ) : null}
       {canStart ? workspace : null}
-      {links.map((edge) => {
-        const upstream = edge.to === node.id;
-        const other = index.tasks.get(upstream ? edge.from : edge.to);
-        const source = index.tasks.get(edge.from);
-        if (!other || !source) return null;
-        // The agent graph above already draws the unfinished ones.
-        if (run && !editLinks && edge.kind === "blocks" && taskBand(other) !== "completed")
-          return null;
-        const label =
-          edge.kind === "blocks"
-            ? upstream
-              ? gt`Depends on`
-              : gt`Unlocks`
-            : edge.kind === "parent"
+      <ShownRows
+        items={listedLinks}
+        render={(edge) => {
+          const upstream = edge.to === node.id;
+          const other = index.tasks.get(upstream ? edge.from : edge.to);
+          const source = index.tasks.get(edge.from);
+          if (!other || !source) return null;
+          const label =
+            edge.kind === "blocks"
               ? upstream
-                ? gt`Child`
-                : gt`Parent`
-              : upstream
-                ? gt`Retired by`
-                : gt`Retires`;
-        return (
-          <View key={other.id + edge.kind} className="gap-1">
-            <Text className="text-xs font-t3-medium text-foreground-muted">{label}</Text>
-            <TaskLink node={other} onPress={() => actions.pick(other.id)} />
-            {editLinks &&
-            !done &&
-            !readOnly &&
-            !teammate(other, index) &&
-            taskBand(other) !== "completed" ? (
-              <Button
-                size="compact"
-                tone="text"
-                label={gt`Unlink`}
-                disabled={disabled}
-                onPress={() =>
-                  void actions.submit({
-                    ...graphSubject(environmentId, source),
-                    action: "unlink",
-                    targetNodeId: edge.to,
-                    edgeKind: edge.kind,
-                  })
-                }
+                ? gt`Depends on`
+                : gt`Unlocks`
+              : edge.kind === "parent"
+                ? upstream
+                  ? gt`Child`
+                  : gt`Parent`
+                : upstream
+                  ? gt`Retired by`
+                  : gt`Retires`;
+          return (
+            <View key={other.id + edge.kind} className="gap-1">
+              <Text className="text-xs font-t3-medium text-foreground-muted">{label}</Text>
+              <TaskLink
+                node={other}
+                environmentId={environmentId}
+                onPress={() => actions.pick(other.id)}
               />
-            ) : null}
-          </View>
-        );
-      })}
+              {editLinks &&
+              !done &&
+              !readOnly &&
+              !teammate(other, index) &&
+              taskBand(other) !== "completed" ? (
+                <Button
+                  size="compact"
+                  tone="text"
+                  label={gt`Unlink`}
+                  disabled={disabled}
+                  onPress={() =>
+                    void actions.submit({
+                      ...graphSubject(environmentId, source),
+                      action: "unlink",
+                      targetNodeId: edge.to,
+                      edgeKind: edge.kind,
+                    })
+                  }
+                />
+              ) : null}
+            </View>
+          );
+        }}
+      />
       {!readOnly && !done ? (
         <>
           <Button
@@ -1745,48 +2117,7 @@ function NativeInspector({
             tone="text"
             onPress={() => setEditLinks(!editLinks)}
           />
-          {editLinks ? (
-            <View className="gap-2">
-              {(["depends", "blocks", "parent", "retires"] as const).map((relation) => {
-                if (relation === "parent" && node.parentId) return null;
-                const kind = relation === "depends" ? "blocks" : relation;
-                const title =
-                  relation === "depends"
-                    ? gt`Depends on`
-                    : relation === "blocks"
-                      ? "Unlocks"
-                      : relation === "parent"
-                        ? gt`Parent`
-                        : gt`Retires`;
-                return (
-                  <TaskChoices
-                    key={relation}
-                    title={title}
-                    selected={[]}
-                    options={alternatives.filter(
-                      (n) =>
-                        !links.some(
-                          (l) =>
-                            l.kind === kind &&
-                            (relation === "depends" ? l.from === n.id : l.to === n.id),
-                        ),
-                    )}
-                    onSelect={(id) => {
-                      const parent = index.tasks.get(id);
-                      if (!parent) return;
-                      const source = relation === "depends" ? parent : node;
-                      void actions.submit({
-                        ...graphSubject(environmentId, source),
-                        action: "link",
-                        edgeKind: kind,
-                        targetNodeId: relation === "depends" ? node.id : id,
-                      });
-                    }}
-                  />
-                );
-              })}
-            </View>
-          ) : null}
+          {editLinks ? <LinkEditor node={node} index={index} actions={actions} /> : null}
         </>
       ) : null}
       {!readOnly ? (

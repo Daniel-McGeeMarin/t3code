@@ -1058,6 +1058,30 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
       fixes,
     };
   });
+  /**
+   * Local threads that open or lineup tasks still refer to, past turns included. `complete` is
+   * false when Factory did not answer in full, so some may be missing. Always bypasses the
+   * 15-second snapshot cache so recently reopened tasks are protected before archival commits.
+   */
+  const openTaskThreads = Effect.fn("FactoryGraph.openTaskThreads")(function* () {
+    const data = yield* fetchIntoSlot(workSlot);
+    const open = tasks(data).filter(
+      (task) =>
+        (task.status !== "done" && task.status !== "trashed") ||
+        data.lockedIds.has(task.id) ||
+        data.pinnedIds.has(task.id),
+    );
+    const leased = yield* sql<{ thread_id: string }>`
+      SELECT thread_id FROM factory_leases
+      WHERE state IN ('launching','active','cancelling')
+        OR factory_task_id IN (SELECT value FROM json_each(${encodeJson(open.map(({ id }) => id))}))`;
+    return {
+      threadIds: [...open.flatMap(localIds), ...leased.map((row) => row.thread_id)].map((id) =>
+        ThreadId.make(id),
+      ),
+      complete: !factory || data.factory?.health.connected === true,
+    };
+  });
   const focus = Effect.fn("FactoryGraph.focus")(function* () {
     const {
       linked,
@@ -1264,6 +1288,7 @@ export const make = Effect.fn("FactoryGraph.make")(function* (
     action,
     report,
     focus,
+    openTaskThreads,
     sync,
     taskLinks: readLinks(true).pipe(Effect.map((r) => r.taskLinks)),
   };

@@ -3,6 +3,8 @@ import { TaskRing } from "./ThreadRing";
 import { LegendList } from "@legendapp/list/react-native";
 import { useIsFocused } from "@react-navigation/native";
 import { factorySlices, type FactorySlice } from "@t3tools/client-runtime/state/factory-overview";
+import { minuteTick } from "@t3tools/client-runtime/clock";
+import { turnsAlert } from "@t3tools/client-runtime/state/factory-board";
 import { focusCountdown, focusTime, taskRosterKey } from "@t3tools/client-runtime/state/focus";
 import {
   bandLabel,
@@ -16,7 +18,7 @@ import {
   pipelineCluster,
   landmark,
   linkedFactoryLabel,
-  openBlockers,
+  pipelineBlocking,
   taskBand,
   taskPhase,
   taskStarted,
@@ -31,7 +33,7 @@ import { taskDomain, type FactoryGraphResponse, type TaskDomain } from "@t3tools
 import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useGT, useMessages } from "gt-react-native";
-import { useRef, useState } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, ScrollView, View, type TextInputInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
@@ -41,7 +43,7 @@ import { Button } from "../../components/ui/Button";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import { SearchField } from "../../components/ui/SearchField";
 import { useControlTheme } from "../../components/ui/useControlTheme";
-import { useNowMinuteMs } from "../../lib/clock";
+import { minuteTickToEpochMs } from "../../lib/clock";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { cn } from "../../lib/cn";
 import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
@@ -52,8 +54,8 @@ import {
   lineupState,
   sliceOf,
   searchMatchesFor,
+  taskBlockers,
   type Card,
-  type Deadline,
   type Entry,
   type FlowFilter,
   type SearchHit,
@@ -68,7 +70,8 @@ import { factoryHistoryLabels as searchLabels, factorySearchExcerpt } from "./fa
 import { OwnerBadge, TaskAsk, ownerLabel, useProgressDetail } from "./TaskGraphOwnership";
 import { currentChat, nodeRun, runLabel, showTaskStatus, tapChat } from "./factoryRun";
 import { TurnProgress } from "./FactoryTurns";
-import { useTaskChat, type GraphActions } from "./taskGraphActions";
+import { usePageMinuteMs, usePageVisible } from "./FactoryPageTabs";
+import { useTaskChat, warmTaskPress, type GraphActions } from "./taskGraphActions";
 import { RosterStepper } from "./ThreadFocus";
 
 /** The same names the overview's numbers carry. */
@@ -221,6 +224,7 @@ export function FilterPill({
   dot,
   icon,
   accessibilityLabel,
+  onPressIn,
   onPress,
 }: {
   label: string;
@@ -230,6 +234,7 @@ export function FilterPill({
   dot?: string | null;
   icon?: AppSymbolName;
   accessibilityLabel?: string;
+  onPressIn?: () => void;
   onPress: () => void;
 }) {
   const text =
@@ -246,6 +251,7 @@ export function FilterPill({
       accessibilityLabel={accessibilityLabel ?? (count === undefined ? label : `${label} ${count}`)}
       accessibilityState={{ checked: active }}
       className="min-h-[44px] justify-center active:opacity-60"
+      onPressIn={onPressIn}
       onPress={onPress}
     >
       <View
@@ -310,6 +316,17 @@ function PriorityPill({ task }: { task: Task }) {
   );
 }
 
+const holdClock = () => () => undefined;
+
+/**
+ * The clock for what a deadline decides: order, color and filters. It changes only when a task
+ * crosses into its last day or past its deadline, so a list does not redraw every minute.
+ */
+export function useDeadlineEpoch(index: GraphIndex) {
+  const read = () => deadlineEpoch(index, minuteTickToEpochMs(minuteTick.getSnapshot()));
+  return useSyncExternalStore(usePageVisible() ? minuteTick.subscribe : holdClock, read, read);
+}
+
 const dueDate = new Intl.DateTimeFormat("en-US", {
   month: "short",
   day: "numeric",
@@ -317,12 +334,18 @@ const dueDate = new Intl.DateTimeFormat("en-US", {
 });
 
 /** Overdue reads crimson with how late, the last day reads amber with the hour, the rest a date. */
-function DeadlinePill({ at, kind, now }: { at: string; kind: Deadline; now: string }) {
+export function DeadlinePill({ task }: { task: Task }) {
   const gt = useGT();
   const m = useMessages();
+  // It follows the clock alone, so the row around it does not.
+  const nowMs = usePageMinuteMs();
+  const kind = deadlineKind(task, nowMs);
+  const at = task.deadlineAt;
+  if (!kind || !at) return null;
+  const now = new Date(nowMs).toISOString();
   const countdown = focusCountdown(at, now, m);
   if (!countdown) return null;
-  const hoursLate = Math.floor((Date.parse(now) - Date.parse(at)) / 3_600_000);
+  const hoursLate = Math.floor((nowMs - Date.parse(at)) / 3_600_000);
   const label =
     kind === "overdue"
       ? hoursLate >= 24 && hoursLate < 48
@@ -433,12 +456,39 @@ function CardButton({
   );
 }
 
+/** The amber mark of a Factory task that holds up delivery. */
+export function BlockingBadge({ task }: { task: Task }) {
+  return pipelineBlocking(task) ? (
+    <Text className="shrink-0 overflow-hidden rounded bg-adaptive-amber-700-300/15 px-1.5 py-px text-[11px] leading-[15px] font-t3-medium text-adaptive-amber-700-300">
+      Blocking
+    </Text>
+  ) : null;
+}
+
+/** The amber note of a task that keeps taking turns. It warns; the task keeps running. */
+export function TurnsWarning({ task }: { task: Task }) {
+  const alert = turnsAlert(nodeRun(task) ?? task);
+  return alert ? (
+    <Text
+      numberOfLines={1}
+      className="shrink text-xs font-t3-medium tabular-nums text-adaptive-amber-700-300"
+    >
+      {alert.label}
+    </Text>
+  ) : null;
+}
+
+/** Whether a task is first in line for the next free slot, by either of the two ways to pin it. */
+const queuePinned = (task: Task, lineup: GraphActions["lineup"]) =>
+  !!task.queueTopAt || !!lineup.settings.queuePinned?.includes(taskRosterKey(task.id));
+
 interface CardHandlers {
   readonly environmentId: EnvironmentId;
   readonly pick: (id: string) => void;
   readonly chat: (task: Task) => void;
   readonly toggleLineup: (task: Task) => void;
   readonly open: (ref: ScopedThreadRef) => void;
+  readonly wake: (task: Task) => void;
 }
 
 function ChatButton({
@@ -489,12 +539,10 @@ function ChatButton({
 
 function ChildRow({
   entry,
-  now,
   index,
   handlers,
 }: {
   entry: Entry;
-  now: string;
   index: GraphIndex;
   handlers: CardHandlers;
 }) {
@@ -516,6 +564,7 @@ function ChildRow({
       }}
       className="min-h-[44px] flex-row items-center gap-2 py-1.5 pr-3 active:bg-secondary"
       style={{ paddingLeft: 14 + 12 * Math.min(4, entry.level) }}
+      {...warmTaskPress(handlers.environmentId, task.id, chat)}
       onPress={() => (chat ? handlers.open(chat) : details())}
     >
       <View className="min-w-0 flex-1 gap-1">
@@ -535,9 +584,7 @@ function ChildRow({
             {...(chat ? { onPress: details } : {})}
           />
         ) : null}
-        {entry.deadline && entry.deadline !== "upcoming" && task.deadlineAt ? (
-          <DeadlinePill at={task.deadlineAt} kind={entry.deadline} now={now} />
-        ) : null}
+        {entry.deadline && entry.deadline !== "upcoming" ? <DeadlinePill task={task} /> : null}
       </View>
       {entry.ownership === "escalated" && entry.phase !== "completed" ? (
         <OwnerBadge owner="escalated" compact />
@@ -551,9 +598,9 @@ function ChildRow({
 function TaskCard({
   card,
   band,
-  now,
   index,
   slot,
+  pinned,
   readOnly,
   busy,
   handlers,
@@ -564,9 +611,10 @@ function TaskCard({
   /** What a search matched on this card. */
   hit?: SearchHit | undefined;
   band: TaskBand;
-  now: string;
   index: GraphIndex;
   slot: ReturnType<typeof lineupState> | null;
+  /** First in line for the next free slot. */
+  pinned: boolean;
   readOnly: boolean;
   busy: boolean;
   handlers: CardHandlers;
@@ -635,6 +683,8 @@ function TaskCard({
   const details = () => handlers.pick(task.id);
   const tap = () => (chat ? handlers.open(chat) : details());
   const inLineup = slot === "in";
+  const warm = warmTaskPress(handlers.environmentId, task.id, chat);
+  const sleeping = !owner && !readOnly && run?.state === "sleeping";
   const waiting = isDependencyWaitingTask(task, card.blockers.length);
   const waitingBlockers = waiting ? card.blockers.length : undefined;
   const progress = run ? (
@@ -717,6 +767,7 @@ function TaskCard({
                 .filter(Boolean)
                 .join(" · ")}
               className="min-h-[44px] min-w-0 flex-1 flex-row items-center gap-2 active:opacity-60"
+              {...warm}
               onPress={tap}
             >
               <SymbolView
@@ -750,6 +801,8 @@ function TaskCard({
             accessibilityLabel={[
               task.title,
               task.effectivePriority.toUpperCase(),
+              pipelineBlocking(task) ? "Blocking" : "",
+              pinned ? "Pinned next" : "",
               owned ? ownerLabel(ownership) : "",
               label,
               run
@@ -764,10 +817,15 @@ function TaskCard({
               .join(" · ")}
             accessibilityHint={chat ? "Opens the task’s chat" : gt`Task details`}
             className="gap-1.5 pt-2.5 pr-3 pb-1 pl-3.5 active:bg-secondary"
+            {...warm}
             onPress={tap}
           >
             <View className="flex-row items-center gap-1.5">
               <PriorityPill task={task} />
+              <BlockingBadge task={task} />
+              {pinned ? (
+                <SymbolView name="pin" size={11} tintColorClassName="accent-primary" />
+              ) : null}
               {owned ? <OwnerBadge owner={ownership} /> : null}
               {kindIcon ? (
                 <SymbolView
@@ -789,9 +847,7 @@ function TaskCard({
               </Text>
               {!run ? <StatusLine node={task} blockers={card.blockers.length} /> : null}
             </View>
-            {deadline && task.deadlineAt ? (
-              <DeadlinePill at={task.deadlineAt} kind={deadline} now={now} />
-            ) : null}
+            {deadline ? <DeadlinePill task={task} /> : null}
             <Text numberOfLines={2} className={titleClassName}>
               <SearchHighlight
                 text={title}
@@ -801,6 +857,7 @@ function TaskCard({
               />
             </Text>
             {progress}
+            <TurnsWarning task={task} />
             {matchLine}
             {escalated ? (
               <TaskAsk task={task} teammateName={owner} />
@@ -892,6 +949,15 @@ function TaskCard({
               </Text>
             ) : null}
             <View className="min-w-0 flex-1" />
+            {sleeping ? (
+              <CardButton
+                label="Wake"
+                accessibilityLabel={`Wake ${title}`}
+                icon="sun.max"
+                disabled={busy}
+                onPress={() => handlers.wake(task)}
+              />
+            ) : null}
             {lineupButton}
             {action}
           </View>
@@ -903,13 +969,7 @@ function TaskCard({
           className="border-t border-border"
         >
           {children.map((entry) => (
-            <ChildRow
-              key={entry.task.id}
-              entry={entry}
-              now={now}
-              index={index}
-              handlers={handlers}
-            />
+            <ChildRow key={entry.task.id} entry={entry} index={index} handlers={handlers} />
           ))}
         </View>
       ) : null}
@@ -917,31 +977,219 @@ function TaskCard({
   );
 }
 
-/** The lineup: every slot, its urgency, and one tap to open or free it. */
+/** How many slots are filled, with the controls that fill, grow and shrink the lineup. */
+export function LineupControls({ actions }: { actions: GraphActions }) {
+  const gt = useGT();
+  const { lineup, readOnly } = actions;
+  const { roster } = lineup;
+  return (
+    <>
+      {!readOnly && lineup.canFill ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Fill empty slots from the queue`}
+          className="min-h-[44px] items-center justify-center px-1 active:opacity-60"
+          onPress={lineup.fill}
+        >
+          <View className="rounded-full bg-primary/15 px-3 py-1">
+            <Text className="text-xs font-t3-medium text-primary-text">{gt`Fill`}</Text>
+          </View>
+        </Pressable>
+      ) : null}
+      {readOnly ? (
+        <Text
+          className="pr-3 text-sm font-t3-medium tabular-nums text-foreground-muted"
+          accessibilityLabel={gt`${{ filled: roster.filled }} of ${{ size: roster.size }} lineup slots filled`}
+        >
+          {roster.filled}/{roster.size}
+        </Text>
+      ) : (
+        <RosterStepper size={roster.size} filled={roster.filled} onResize={lineup.resize} />
+      )}
+    </>
+  );
+}
+
+export type LineupMember = GraphActions["lineup"]["members"][number];
+
+/** One filled slot: its task or chat, its urgency, and one tap to open or free it. */
+export function LineupSlot({
+  member: { key, row },
+  at,
+  actions,
+  index,
+  epoch,
+  onChat,
+}: {
+  member: LineupMember;
+  at: number;
+  actions: GraphActions;
+  index: GraphIndex;
+  epoch: number;
+  onChat: (task: Task) => void;
+}) {
+  const gt = useGT();
+  const { environmentId, lineup, readOnly } = actions;
+  const task = key.startsWith("node:") ? index.tasks.get(key.slice(5)) : undefined;
+  const run = task && nodeRun(task);
+  const kind = task && deadlineKind(task, epoch);
+  const thread = row?.kind === "thread" ? row.thread : null;
+  const title = task
+    ? landmark(task)
+    : row?.kind === "task"
+      ? row.landmark || row.title
+      : (thread?.title ?? gt`Outside Factory`);
+  const due =
+    task?.deadlineAt && kind && kind !== "upcoming"
+      ? kind === "overdue"
+        ? gt`Overdue · ${{ time: focusTime(task.deadlineAt, true) }}`
+        : gt`Due soon · ${{ time: focusTime(task.deadlineAt, true) }}`
+      : null;
+  const blockers = task ? taskBlockers(task, index).length : 0;
+  const waitingBlockers = task && isDependencyWaitingTask(task, blockers) ? blockers : undefined;
+  const external = task ? teammate(task, index) : null;
+  const chat = task && tapChat(task, index, environmentId);
+  const details = task && chat ? () => actions.pick(task.id) : undefined;
+  return (
+    <View className="min-h-[44px] flex-row items-center pl-3.5 pr-1">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt`Slot ${{ slot: at + 1 }}: ${{ title }}`}
+        accessibilityHint={due ?? undefined}
+        disabled={!task && !thread}
+        className="min-h-[44px] min-w-0 flex-1 flex-row items-center gap-2 active:opacity-60"
+        {...(task ? warmTaskPress(environmentId, task.id, chat) : {})}
+        onPress={() => {
+          if (chat) actions.open(chat);
+          else if (task) actions.pick(task.id);
+          else if (thread)
+            actions.open({ environmentId: thread.environmentId, threadId: thread.id });
+        }}
+      >
+        <Text className="w-5 font-mono text-xs tabular-nums text-foreground-muted">
+          {String(at + 1).padStart(2, "0")}
+        </Text>
+        <View className="min-w-0 flex-1 gap-1 py-1">
+          <View className="flex-row items-center gap-1.5">
+            <Text numberOfLines={1} className="min-w-0 shrink text-sm text-foreground">
+              {title}
+            </Text>
+            {task ? <BlockingBadge task={task} /> : null}
+            {task && queuePinned(task, lineup) ? (
+              <View accessible accessibilityLabel="Pinned next">
+                <SymbolView name="pin" size={11} tintColorClassName="accent-primary" />
+              </View>
+            ) : null}
+          </View>
+          {run ? (
+            <TurnProgress
+              task={run}
+              waitingBlockers={waitingBlockers}
+              {...(details ? { onPress: details } : {})}
+            />
+          ) : null}
+          {task && kind ? <DeadlinePill task={task} /> : null}
+          {task ? <TurnsWarning task={task} /> : null}
+        </View>
+      </Pressable>
+      {task && !external && !readOnly && run?.state === "sleeping" ? (
+        <CardButton
+          label="Wake"
+          accessibilityLabel={`Wake ${title}`}
+          disabled={actions.disabled}
+          onPress={() =>
+            void actions.submit({ environmentId, action: "wake_task", taskId: task.id })
+          }
+        />
+      ) : null}
+      {details ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Open task: ${title}`}
+          className="size-[44px] items-center justify-center active:opacity-60"
+          onPress={details}
+        >
+          <SymbolView name="info.circle" size={15} tintColorClassName="accent-foreground-muted" />
+        </Pressable>
+      ) : task && !external && currentChat(run ?? task, environmentId) ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Open chat for ${{ title }}`}
+          disabled={actions.disabled && !readOnly}
+          className="size-[44px] items-center justify-center active:opacity-60"
+          onPress={() => onChat(task)}
+        >
+          <SymbolView name="bubble.left" size={15} tintColorClassName="accent-foreground-muted" />
+        </Pressable>
+      ) : null}
+      {readOnly ? null : (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Remove ${{ title }} from the lineup`}
+          className="size-[44px] items-center justify-center active:opacity-60"
+          onPress={() => lineup.remove(key)}
+        >
+          <SymbolView name="xmark" size={13} tintColorClassName="accent-foreground-muted" />
+        </Pressable>
+      )}
+    </View>
+  );
+}
+
+export function EmptySlot({
+  at,
+  readOnly,
+  onPickTask,
+}: {
+  at: number;
+  readOnly: boolean;
+  /** Where an empty slot leads. Without it the tasks to add are already on this screen. */
+  onPickTask?: (() => void) | undefined;
+}) {
+  return (
+    <Pressable
+      accessibilityRole={onPickTask ? "button" : "text"}
+      disabled={!onPickTask}
+      className="mx-2.5 my-1 min-h-[44px] flex-row items-center gap-2 rounded-xl border border-dashed border-border px-3 active:opacity-60"
+      onPress={() => onPickTask?.()}
+    >
+      <Text className="w-5 font-mono text-xs tabular-nums text-foreground-muted">
+        {String(at + 1).padStart(2, "0")}
+      </Text>
+      <Text numberOfLines={1} className="min-w-0 flex-1 text-[13px] text-foreground-muted">
+        {readOnly
+          ? "Empty slot"
+          : onPickTask
+            ? "Empty slot. Pick a task"
+            : "Empty slot. Tap + Lineup on a task below."}
+      </Text>
+      {onPickTask ? (
+        <SymbolView name="chevron.right" size={11} tintColorClassName="accent-foreground-muted" />
+      ) : null}
+    </Pressable>
+  );
+}
+
+/** The lineup folded to one line on a page about something else, with every slot a tap away. */
 export function LineupStrip({
   actions,
   index,
-  nowMs,
   onChat,
-  startsOpen = false,
   onPickTask,
 }: {
   actions: GraphActions;
   index: GraphIndex;
-  nowMs: number;
   onChat: (task: Task) => void;
-  startsOpen?: boolean;
   /** Where an empty slot leads. Without it the tasks to add are already on this screen. */
   onPickTask?: (() => void) | undefined;
 }) {
   const gt = useGT();
-  const [expanded, setExpanded] = useState(startsOpen);
-  const { lineup, readOnly } = actions;
-  const { roster, members } = lineup;
-  const empty = roster.emptySlots;
+  const [expanded, setExpanded] = useState(false);
+  const epoch = useDeadlineEpoch(index);
+  const { members, roster } = actions.lineup;
   const urgent = members.filter(({ key }) => {
     const task = key.startsWith("node:") ? index.tasks.get(key.slice(5)) : undefined;
-    const kind = task && deadlineKind(task, nowMs);
+    const kind = task && deadlineKind(task, epoch);
     return kind === "overdue" || kind === "due_soon";
   }).length;
   return (
@@ -966,166 +1214,28 @@ export function LineupStrip({
             </Text>
           ) : null}
         </Pressable>
-        {!readOnly && lineup.canFill ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`Fill empty slots from the queue`}
-            className="min-h-[44px] items-center justify-center px-1 active:opacity-60"
-            onPress={lineup.fill}
-          >
-            <View className="rounded-full bg-primary/15 px-3 py-1">
-              <Text className="text-xs font-t3-medium text-primary-text">{gt`Fill`}</Text>
-            </View>
-          </Pressable>
-        ) : null}
-        {readOnly ? (
-          <Text
-            className="pr-3 text-sm font-t3-medium tabular-nums text-foreground-muted"
-            accessibilityLabel={gt`${{ filled: roster.filled }} of ${{ size: roster.size }} lineup slots filled`}
-          >
-            {roster.filled}/{roster.size}
-          </Text>
-        ) : (
-          <RosterStepper size={roster.size} filled={roster.filled} onResize={lineup.resize} />
-        )}
+        <LineupControls actions={actions} />
       </View>
       {expanded ? (
         <View className="border-t border-border">
-          {members.map(({ key, row }, at) => {
-            const task = key.startsWith("node:") ? index.tasks.get(key.slice(5)) : undefined;
-            const run = task && nodeRun(task);
-            const kind = task && deadlineKind(task, nowMs);
-            const thread = row?.kind === "thread" ? row.thread : null;
-            const title = task
-              ? landmark(task)
-              : row?.kind === "task"
-                ? row.landmark || row.title
-                : (thread?.title ?? gt`Outside Factory`);
-            const due =
-              task?.deadlineAt && kind && kind !== "upcoming"
-                ? kind === "overdue"
-                  ? gt`Overdue · ${{ time: focusTime(task.deadlineAt, true) }}`
-                  : gt`Due soon · ${{ time: focusTime(task.deadlineAt, true) }}`
-                : null;
-            const blockers = task ? openBlockers(task, index).length : 0;
-            const waitingBlockers =
-              task && isDependencyWaitingTask(task, blockers) ? blockers : undefined;
-            const chat = task && tapChat(task, index, actions.environmentId);
-            const details = task && chat ? () => actions.pick(task.id) : undefined;
-            return (
-              <View key={key} className="min-h-[44px] flex-row items-center pl-3.5 pr-1">
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={gt`Slot ${{ slot: at + 1 }}: ${{ title }}`}
-                  accessibilityHint={due ?? undefined}
-                  disabled={!task && !thread}
-                  className="min-h-[44px] min-w-0 flex-1 flex-row items-center gap-2 active:opacity-60"
-                  onPress={() => {
-                    if (chat) actions.open(chat);
-                    else if (task) actions.pick(task.id);
-                    else if (thread)
-                      actions.open({ environmentId: thread.environmentId, threadId: thread.id });
-                  }}
-                >
-                  <Text className="w-5 font-mono text-xs tabular-nums text-foreground-muted">
-                    {String(at + 1).padStart(2, "0")}
-                  </Text>
-                  {due ? (
-                    <View
-                      className={cn(
-                        "size-2 rounded-full",
-                        kind === "overdue"
-                          ? "bg-adaptive-rose-600-400"
-                          : "bg-adaptive-amber-700-300",
-                      )}
-                    />
-                  ) : null}
-                  <View className="min-w-0 flex-1 gap-1 py-1">
-                    <Text numberOfLines={1} className="text-sm text-foreground">
-                      {title}
-                    </Text>
-                    {run ? (
-                      <TurnProgress
-                        task={run}
-                        waitingBlockers={waitingBlockers}
-                        {...(details ? { onPress: details } : {})}
-                      />
-                    ) : null}
-                  </View>
-                </Pressable>
-                {details ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`Open task: ${title}`}
-                    className="size-[44px] items-center justify-center active:opacity-60"
-                    onPress={details}
-                  >
-                    <SymbolView
-                      name="info.circle"
-                      size={15}
-                      tintColorClassName="accent-foreground-muted"
-                    />
-                  </Pressable>
-                ) : task &&
-                  !teammate(task, index) &&
-                  currentChat(run ?? task, actions.environmentId) ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={gt`Open chat for ${{ title }}`}
-                    disabled={actions.disabled && !actions.readOnly}
-                    className="size-[44px] items-center justify-center active:opacity-60"
-                    onPress={() => onChat(task)}
-                  >
-                    <SymbolView
-                      name="bubble.left"
-                      size={15}
-                      tintColorClassName="accent-foreground-muted"
-                    />
-                  </Pressable>
-                ) : null}
-                {readOnly ? null : (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={gt`Remove ${{ title }} from the lineup`}
-                    className="size-[44px] items-center justify-center active:opacity-60"
-                    onPress={() => lineup.remove(key)}
-                  >
-                    <SymbolView
-                      name="xmark"
-                      size={13}
-                      tintColorClassName="accent-foreground-muted"
-                    />
-                  </Pressable>
-                )}
-              </View>
-            );
-          })}
-          {Array.from({ length: empty }, (_, slot) => (
-            <Pressable
+          {members.map((member, at) => (
+            <LineupSlot
+              key={member.key}
+              member={member}
+              at={at}
+              actions={actions}
+              index={index}
+              epoch={epoch}
+              onChat={onChat}
+            />
+          ))}
+          {Array.from({ length: roster.emptySlots }, (_, slot) => (
+            <EmptySlot
               key={"empty-" + slot}
-              accessibilityRole={onPickTask ? "button" : "text"}
-              disabled={!onPickTask}
-              className="mx-2.5 my-1 min-h-[44px] flex-row items-center gap-2 rounded-xl border border-dashed border-border px-3 active:opacity-60"
-              onPress={() => onPickTask?.()}
-            >
-              <Text className="w-5 font-mono text-xs tabular-nums text-foreground-muted">
-                {String(members.length + slot + 1).padStart(2, "0")}
-              </Text>
-              <Text numberOfLines={1} className="min-w-0 flex-1 text-[13px] text-foreground-muted">
-                {readOnly
-                  ? "Empty slot"
-                  : onPickTask
-                    ? "Empty slot. Pick a task"
-                    : "Empty slot. Tap + Lineup on a task below."}
-              </Text>
-              {onPickTask ? (
-                <SymbolView
-                  name="chevron.right"
-                  size={11}
-                  tintColorClassName="accent-foreground-muted"
-                />
-              ) : null}
-            </Pressable>
+              at={members.length + slot}
+              readOnly={actions.readOnly}
+              onPickTask={onPickTask}
+            />
           ))}
         </View>
       ) : null}
@@ -1194,16 +1304,17 @@ export function TaskGraphTimeline({
   useHardwareKeyboardCommand(focused ? ["graphSearch", "focusSearch"] : [], () =>
     search.current?.focus(),
   );
-  const nowMs = useNowMinuteMs();
-  const now = new Date(nowMs).toISOString();
-  // Countdown text ticks each minute. The layout only changes when a deadline crosses a boundary.
+  const epoch = useDeadlineEpoch(index);
+  // Ranking only asks roughly how recent a task is, so it reads the clock when the query changes.
+  const [asked, setAsked] = useState(() => ({ query: filter.query, at: Date.now() }));
+  if (asked.query !== filter.query) setAsked(() => ({ query: filter.query, at: Date.now() }));
   const flow = buildFlow(
     data,
     index,
     filter,
-    deadlineEpoch(index, nowMs),
+    epoch,
     searchMatchesFor(searchState?.matches, searchState?.query, filter.query),
-    nowMs,
+    asked.at,
   );
   const [closed, setClosed] = useState<Readonly<Partial<Record<TaskBand, boolean>>>>({
     blocked: true,
@@ -1252,6 +1363,7 @@ export function TaskGraphTimeline({
     chat: (task) => void chat(task),
     toggleLineup,
     open: (ref) => actions.open(ref),
+    wake: (task) => void actions.submit({ environmentId, action: "wake_task", taskId: task.id }),
   };
 
   const rows: Row[] = [];
@@ -1286,9 +1398,9 @@ export function TaskGraphTimeline({
 
   const busy = actions.disabled && !readOnly;
   const extra = {
-    now,
     closed,
     roster: lineup.roster,
+    settings: lineup.settings,
     readOnly,
     busy,
     searching,
@@ -1399,7 +1511,7 @@ export function TaskGraphTimeline({
       </ScrollView>
       {factory && !hunting ? (
         <View className="px-3 pb-2">
-          <LineupStrip actions={actions} index={index} nowMs={nowMs} onChat={handlers.chat} />
+          <LineupStrip actions={actions} index={index} onChat={handlers.chat} />
         </View>
       ) : null}
     </View>
@@ -1595,9 +1707,9 @@ export function TaskGraphTimeline({
               card={item.card}
               hit={item.hit}
               band={item.band}
-              now={now}
               index={index}
               slot={item.card.eligible ? lineupState(item.card.task, lineup.roster) : null}
+              pinned={item.card.eligible && queuePinned(item.card.task, lineup)}
               readOnly={readOnly}
               busy={busy}
               handlers={handlers}

@@ -11,7 +11,11 @@ import * as FactoryQueries from "./factory/FactoryQueries.ts";
 import * as ThreadLedger from "./factory/ThreadLedger.ts";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as Mime from "effect/http/Mime";
-import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import {
+  AuthEnvironmentMaintainScope,
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+} from "@t3tools/contracts/auth";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
 import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import { isDevProxiedPath } from "@t3tools/shared/devProxy";
@@ -97,6 +101,12 @@ import {
 } from "./httpCors.ts";
 import { matchesConditionalHeaders, matchesIfNoneMatch, weakFileEtag } from "./httpConditional.ts";
 import { allowLongUpload } from "./httpResponseErrorGuard.ts";
+import * as StaleThreadArchival from "./orchestration-v2/StaleThreadArchival.ts";
+import {
+  ARCHIVE_STALE_THREADS_PATH,
+  ArchiveStaleThreadsInput,
+  STALE_ARCHIVE_REQUEST_LIMIT,
+} from "./orchestration-v2/staleThreadArchivalSchema.ts";
 import { requestUrl } from "./requestUrl.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
@@ -711,7 +721,10 @@ function resolveDevRedirectUrl(devUrl: URL, requestUrl: URL): string {
 const authenticateRawRouteWithScope =
   /* Request instrumentation already owns the span; keep this helper in that context. */
   Effect.fnUntraced(function* (
-    scope: typeof AuthOrchestrationReadScope | typeof AuthOrchestrationOperateScope,
+    scope:
+      | typeof AuthOrchestrationReadScope
+      | typeof AuthOrchestrationOperateScope
+      | typeof AuthEnvironmentMaintainScope,
   ) {
     const request = yield* HttpServerRequest.HttpServerRequest;
     const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
@@ -1416,10 +1429,58 @@ const factoryRoute =
       ),
     );
 
+const decodeArchiveStaleThreads = Schema.decodeUnknownEffect(ArchiveStaleThreadsInput);
+
+// Requires the maintain scope, which agents' MCP sessions never carry: this archives in bulk.
+const threadMaintenanceRoute = (ops: Effect.Success<typeof FactoryOperations.make>) =>
+  HttpRouter.add(
+    "POST",
+    ARCHIVE_STALE_THREADS_PATH,
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthEnvironmentMaintainScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const input = yield* request.json.pipe(
+        Effect.flatMap(decodeArchiveStaleThreads),
+        Effect.option,
+      );
+      if (Option.isNone(input))
+        return HttpServerResponse.jsonUnsafe(
+          { error: "Invalid archive request." },
+          { status: 400 },
+        );
+      return yield* StaleThreadArchival.archiveStaleThreads(
+        { limit: STALE_ARCHIVE_REQUEST_LIMIT, ...input.value },
+        { read: ops.protectedThreads(), hasLiveLease: ops.hasLiveLease },
+      ).pipe(
+        Effect.map((report) =>
+          HttpServerResponse.jsonUnsafe(report, {
+            headers: { "cache-control": "private, no-store" },
+          }),
+        ),
+        Effect.catchTags({
+          StaleThreadArchivalError: (error) =>
+            Effect.logError(error.message, { cause: error }).pipe(
+              Effect.as(HttpServerResponse.jsonUnsafe({ error: error.message }, { status: 503 })),
+            ),
+        }),
+      );
+    }).pipe(
+      Effect.catchTags({
+        EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+        EnvironmentInternalError: HttpServerRespondable.toResponse,
+        EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      }),
+      HttpMiddleware.decompression({ maxDecompressedSize: 64 * 1024 }),
+    ),
+  );
+
+// Thread maintenance shares this instance, whose incident and board caches are kept warm.
 export const layerFactoryRoutes = Layer.unwrap(
   Effect.gen(function* () {
-    const route = factoryRoute(yield* FactoryOperations.makeScoped);
+    const ops = yield* FactoryOperations.makeScoped;
+    const route = factoryRoute(ops);
     return Layer.mergeAll(
+      threadMaintenanceRoute(ops),
       route("GET", "/api/factory/graph"),
       route("GET", "/api/factory/graph/report"),
       route("GET", "/api/factory/graph/search"),

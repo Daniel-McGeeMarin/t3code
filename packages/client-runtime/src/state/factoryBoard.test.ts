@@ -80,6 +80,8 @@ import {
   replyAction,
   resolveEmergencyThreadDisplay,
   reviewTurns,
+  summarizeHudEmergencyGroup,
+  summarizeHudIncidentGroup,
   taskEmergencyChildChats,
   taskEmergencyHasActiveThread,
   taskEmergencyLivePhase,
@@ -235,6 +237,18 @@ describe("emergencies", () => {
     expect(emergencySummary(entries.slice(0, 1))).toMatchObject({ calm: true, phase: "Contained" });
     const ringing = task("ring", { alarmState: "firing" });
     expect(emergencySummary([...entries, { environmentId: b, task: ringing }]).alarm).toBe(ringing);
+    // A dismissed emergency lists only for its open chat, so the HUD header ignores its alarm.
+    const pinned = { environmentId: a, task: entries[0]!.task, pinned: true };
+    const dismissed = { environmentId: b, task: ringing, pinned: false };
+    expect(summarizeHudEmergencyGroup([pinned, dismissed])).toEqual(
+      summarizeHudEmergencyGroup([pinned]),
+    );
+    expect(summarizeHudEmergencyGroup([dismissed])).toEqual({
+      calm: true,
+      alarm: undefined,
+      label: "Dismissed",
+      dismissedOnly: true,
+    });
   });
 
   it("puts the alarm in words, counting down to the minute it rings", () => {
@@ -496,6 +510,14 @@ describe("incidents", () => {
       alarm: undefined,
       statusLabel: "Contained",
     });
+    // A dismissed outage lists only for its open chat, so it never sets the alarm or the tone.
+    expect(
+      summarizeHudIncidentGroup([
+        { ...contained, pinned: true },
+        { ...firing, pinned: false },
+      ]),
+    ).toEqual({ calm: true, alarm: undefined, label: "Contained", dismissedOnly: false });
+    expect(summarizeHudIncidentGroup([{ ...firing, pinned: false }]).dismissedOnly).toBe(true);
     expect(incidentSummary([contained, recovered])).toMatchObject({
       calm: true,
       statusLabel: null,

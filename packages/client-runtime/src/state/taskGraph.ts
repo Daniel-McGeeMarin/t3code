@@ -98,6 +98,91 @@ export function needsTaskDetail(task: Task) {
   return task.detailLoaded === false || (task.turnsTotal ?? 0) > (task.turns?.length ?? 0);
 }
 
+const turnCount = (task: Task) => Math.max(task.turnsTotal ?? 0, task.turns?.length ?? 0);
+
+/** Above zero when `a` is the newer copy of a task. Zero when nothing tells them apart. */
+function compareTaskFreshness(a: Task, b: Task): number {
+  // Older servers send an unordered string revision, so only numbers compare.
+  if (typeof a.revision === "number" && typeof b.revision === "number" && a.revision !== b.revision)
+    return a.revision - b.revision;
+  return Date.parse(a.updatedAt) - Date.parse(b.updatedAt) || turnCount(a) - turnCount(b);
+}
+
+/** The whole text where a summary left it out or cut it short with an ellipsis. */
+function wholeText(shown: string | null, whole: string | null): string | null {
+  if (!whole || !shown) return shown || whole;
+  return shown.endsWith("…") && whole.startsWith(shown.slice(0, -1)) ? whole : shown;
+}
+
+function mergeTurns(live: Task["turns"], detail: Task["turns"]): Task["turns"] {
+  if (!detail?.length || !live) return live ?? detail;
+  const turns = new Map(detail.map((turn) => [turn.id, turn]));
+  for (const turn of live)
+    turns.set(turn.id, {
+      ...turn,
+      brief: wholeText(turn.brief, turns.get(turn.id)?.brief ?? null),
+    });
+  return [...turns.values()].sort((a, b) => a.turnSeq - b.turnSeq);
+}
+
+/**
+ * Joins a listed task with its fetched detail. The newer copy owns the task's state; a newer
+ * summary takes only the prose and earlier turns it left out. Such a task keeps
+ * `detailLoaded: false`, so an edit never saves the older prose over what the summary omits.
+ */
+export function mergeTaskDetail(live: Task, detail: Task): Task {
+  const fresher = compareTaskFreshness(live, detail);
+  if (fresher < 0) return detail;
+  // The chat moves without touching the task, and the list polls more often than the detail.
+  if (!(fresher > 0)) {
+    const { threadStage: _stage, ...rest } = detail;
+    return {
+      ...rest,
+      threadStatus: live.threadStatus,
+      ...(live.threadStage ? { threadStage: live.threadStage } : {}),
+    };
+  }
+  if (!needsTaskDetail(live)) return live;
+  const turns = mergeTurns(live.turns, detail.turns);
+  return {
+    ...live,
+    description: wholeText(live.description, detail.description) ?? "",
+    acceptance: wholeText(live.acceptance, detail.acceptance),
+    contextPacket: wholeText(live.contextPacket, detail.contextPacket),
+    starterPrompt:
+      live.hasStarterPrompt === false
+        ? live.starterPrompt
+        : wholeText(live.starterPrompt, detail.starterPrompt),
+    reportSummary: wholeText(live.reportSummary, detail.reportSummary),
+    ...(turns ? { turns } : {}),
+    ...(live.factoryTask
+      ? {
+          factoryTask: {
+            ...live.factoryTask,
+            brief: wholeText(live.factoryTask.brief, detail.factoryTask?.brief ?? null),
+            acceptance: wholeText(
+              live.factoryTask.acceptance,
+              detail.factoryTask?.acceptance ?? null,
+            ),
+            ...(turns ? { turns } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
+/** Whether the newer copy of `task` still has a link its older detail reported. */
+function keepsEdge(edge: FactoryGraphEdge, task: Task, nodes: ReadonlyMap<string, Task>): boolean {
+  if (edge.kind === "retires") return true;
+  if (edge.kind === "parent")
+    return edge.from === task.id
+      ? task.parentId === edge.to
+      : nodes.get(edge.from)?.parentId === edge.to;
+  return edge.to === task.id
+    ? task.blockedBy.includes(edge.from)
+    : nodes.get(edge.to)?.blockedBy.includes(edge.from) === true;
+}
+
 export function mergeTaskPages(
   graph: FactoryGraphResponse,
   pages: readonly Task[],
@@ -115,8 +200,11 @@ export function mergeTaskPages(
     for (const from of node.blockedBy) add({ from, to: node.id, kind: "blocks" });
   }
   if (detail) {
-    nodes.set(detail.node.id, detail.node);
-    for (const edge of detail.edges) add(edge);
+    const live = nodes.get(detail.node.id);
+    const node = live ? mergeTaskDetail(live, detail.node) : detail.node;
+    const outdated = !!live && compareTaskFreshness(live, detail.node) > 0;
+    nodes.set(node.id, node);
+    for (const edge of detail.edges) if (!outdated || keepsEdge(edge, node, nodes)) add(edge);
   }
   const all = [...nodes.values()];
   return {
@@ -509,6 +597,16 @@ export interface GraphIndex {
 export function graphIndex(data: FactoryGraphResponse): GraphIndex {
   const tasks = new Map([...data.completedNodes, ...data.nodes].map((n) => [n.id, n]));
   return indexEdges(data.primaryOwner, tasks, data.edges);
+}
+const graphIndexes = new WeakMap<FactoryGraphResponse, GraphIndex>();
+
+/** `graphIndex`, built once per graph, so a render over the same graph keeps the same index. */
+export function getCachedGraphIndex(graph: FactoryGraphResponse): GraphIndex {
+  const cached = graphIndexes.get(graph);
+  if (cached) return cached;
+  const built = graphIndex(graph);
+  graphIndexes.set(graph, built);
+  return built;
 }
 function indexEdges(
   primaryOwner: string | undefined,

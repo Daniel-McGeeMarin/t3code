@@ -590,6 +590,16 @@ export interface OrchestratorV2Shape {
     readonly requestedAt: DateTime.Utc;
     readonly requestedSequence: number;
   }) => Effect.Effect<"applied" | "superseded", OrchestratorV2Error>;
+  /**
+   * Archives a thread only if `canArchive` accepts its current shell under the thread lock, since
+   * archiving would cancel a message queued after the caller looked. Any open thread below it
+   * also stops it.
+   */
+  readonly archiveThreadIf: (input: {
+    readonly commandId: CommandId;
+    readonly threadId: ThreadId;
+    readonly canArchive: (thread: OrchestrationV2ThreadShell) => Effect.Effect<boolean>;
+  }) => Effect.Effect<"archived" | "superseded", OrchestratorV2Error>;
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
   ) => Stream.Stream<OrchestrationV2SearchThreadResult, OrchestratorV2Error>;
@@ -21646,6 +21656,41 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             threadId: input.threadId,
           });
           return "applied" as const;
+        }),
+      );
+    }),
+    archiveThreadIf: Effect.fn("OrchestratorV2.archiveThreadIf")(function (input) {
+      const { threadId } = input;
+      const readError = (cause: unknown) => new OrchestratorProjectionError({ threadId, cause });
+      const readDescendants = projectionStore
+        .listDescendantThreads(threadId)
+        .pipe(Effect.mapError(readError));
+      return threadDispatch.withLock(
+        threadId,
+        Effect.gen(function* () {
+          const sideChatIds = yield* liveSideChatIds(threadId);
+          const lockIds = new Set([
+            ...sideChatIds,
+            ...(yield* readDescendants).map((descendant) => descendant.threadId),
+          ]);
+          // Unarchiving a descendant takes only its own lock, so hold them all from the check to
+          // the commit. Ancestors lock before descendants, as in dispatchCascade.
+          return yield* [...lockIds].reduceRight(
+            (locked, id) => threadDispatch.withLock(id, locked),
+            Effect.gen(function* () {
+              if ((yield* readDescendants).some(({ archived }) => !archived))
+                return "superseded" as const;
+              const shell = yield* projectionStore
+                .getThreadShell(threadId)
+                .pipe(Effect.mapError(readError));
+              if (shell === null || !(yield* input.canArchive(shell))) return "superseded" as const;
+              yield* dispatchWithReceiptEffect(
+                { type: "thread.archive", commandId: input.commandId, threadId },
+                sideChatIds,
+              );
+              return "archived" as const;
+            }),
+          );
         }),
       );
     }),

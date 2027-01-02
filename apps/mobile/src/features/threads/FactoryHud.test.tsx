@@ -67,6 +67,14 @@ vi.mock("../../state/focus", async () => {
   const Atom = await import("effect/reactivity/Atom");
   return { focusEnvironment: { servers: Atom.make(() => servers.current) } };
 });
+vi.mock("../../state/presentation", async () => {
+  const Atom = await import("effect/reactivity/Atom");
+  return { environmentIdentitiesAtom: Atom.make([]) };
+});
+vi.mock("../../state/threadPrefetch", () => ({
+  useWarmLineupThreads: () => undefined,
+  warmWarRoom: () => undefined,
+}));
 vi.mock("../../state/session", () => ({ useEnvironmentScope: () => true }));
 vi.mock("../../state/threads", async () => {
   const Atom = await import("effect/reactivity/Atom");

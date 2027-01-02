@@ -28,15 +28,40 @@ const { Slot, digest } = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native", () => ({ Pressable: Slot, ScrollView: Slot, View: Slot }));
+vi.mock("@legendapp/list/react-native", () => ({
+  LegendList: <T,>(props: {
+    data: readonly T[];
+    keyExtractor: (item: T) => string;
+    renderItem: (info: { item: T }) => ReactNode;
+    ListHeaderComponent?: ReactNode;
+    ListEmptyComponent?: ReactNode;
+    ListFooterComponent?: ReactNode;
+  }) => (
+    <div>
+      {props.ListHeaderComponent}
+      {props.data.length ? null : props.ListEmptyComponent}
+      {props.data.map((item) => (
+        <div key={props.keyExtractor(item)}>{props.renderItem({ item })}</div>
+      ))}
+      {props.ListFooterComponent}
+    </div>
+  ),
+}));
+vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate: vi.fn() }) }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
+vi.mock("../../components/ui/Dialog", () => ({ confirm: vi.fn() }));
+vi.mock("../../components/ui/Sheet", () => ({ Sheet: Slot }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   AppTextInput: () => null,
 }));
 vi.mock("../../components/ui/Button", () => ({
-  Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
-    <button onClick={onPress}>{label}</button>
+  Button: (props: { label: string; accessibilityLabel?: string; onPress: () => void }) => (
+    <button aria-label={props.accessibilityLabel} onClick={props.onPress}>
+      {props.label}
+    </button>
   ),
 }));
 vi.mock("../../components/ui/RefreshControl", () => ({ RefreshControl: () => null }));
@@ -44,6 +69,7 @@ vi.mock("../../components/ui/SegmentedControl", () => ({ SegmentedControl: () =>
 vi.mock("../../lib/clock", () => ({ useNowMinuteMs: () => 0 }));
 vi.mock("../../lib/openExternalUrl", () => ({ tryOpenWebLink: vi.fn() }));
 vi.mock("../../state/focus", () => ({ focusEnvironment: { digest: () => "digest" } }));
+vi.mock("../../state/threadPrefetch", () => ({ useWarmLineupThreads: () => undefined }));
 vi.mock("../../state/query", () => ({
   useEnvironmentQuery: (query: string | null) => ({
     data: query ? digest.current : null,
@@ -58,25 +84,24 @@ vi.mock("../../state/threads", async () => {
   return { environmentThreadShells: { descendantSubagentsAtom: () => none } };
 });
 vi.mock("./FactoryTurns", () => ({ PullRequestLink: () => null, ReopenLineupTurn: () => null }));
-vi.mock("./FactoryHistoryShelves", () => ({
-  LineupHistoryList: ({
-    rows,
-    onReadd,
-  }: {
-    rows: readonly { nodeId: string; title: string }[];
-    onReadd: (row: object) => void;
-  }) =>
-    rows.map((row) => (
-      <button key={row.nodeId} onClick={() => onReadd(row)}>{`Restore ${row.title}`}</button>
-    )),
-}));
 vi.mock("./TaskGraphOwnership", () => ({
   FactoryHealthRow: () => null,
   FactoryHealthSheet: () => null,
+  OwnerBadge: () => null,
 }));
-vi.mock("./TaskGraphTimeline", () => ({ LineupStrip: () => null }));
+vi.mock("./TaskGraphTimeline", () => ({
+  DeadlinePill: () => null,
+  EmptySlot: () => null,
+  LineupControls: () => null,
+  LineupSlot: () => null,
+  LineupStrip: () => null,
+  TurnsWarning: () => null,
+  useDeadlineEpoch: () => 0,
+}));
+vi.mock("./thread-list-items", () => ({ ThreadShelfButton: () => null }));
+vi.mock("./useTaskPages", () => ({ useTaskPages: () => ({ items: [] }) }));
 vi.mock("./use-visible-second-clock", () => ({ useVisibleSecondClock: () => 0 }));
-vi.mock("./taskGraphActions", () => ({ useTaskChat: () => vi.fn() }));
+vi.mock("./taskGraphActions", () => ({ useTaskChat: () => vi.fn(), warmTaskPress: () => ({}) }));
 
 import { FactoryOverview } from "./FactoryOverview";
 
@@ -229,7 +254,7 @@ it("gives live agents and the lineup a view each, with the way into and back to 
     intakeCount: 0,
   } as unknown as Props["data"];
   const add = vi.fn();
-  const readd = vi.fn();
+  const readd = vi.fn(async () => ({ ok: true }));
   const actions = {
     environmentId,
     disabled: false,
@@ -241,6 +266,7 @@ it("gives live agents and the lineup a view each, with the way into and back to 
       add,
       readd,
       roster: { emptySlots: 1, keys: new Set() },
+      members: [],
       queue: [
         {
           kind: "task",
@@ -257,6 +283,7 @@ it("gives live agents and the lineup a view each, with the way into and back to 
           state: "parked",
           revision: 3,
           factoryEnvironmentId: environmentId,
+          lastActivityAt: "2026-12-20T12:00:00.000Z",
         },
       ],
     },
@@ -292,7 +319,7 @@ it("gives live agents and the lineup a view each, with the way into and back to 
     expect(container.textContent).toContain("Images stay under 200 MB.");
 
     await show("lineup");
-    await press("+ Lineup");
+    await press("Add Trim log volume to lineup");
     expect(add).toHaveBeenCalledExactlyOnceWith("node:task-104");
     await press("Restore Tune cache");
     expect(readd).toHaveBeenCalledExactlyOnceWith("task-90", {

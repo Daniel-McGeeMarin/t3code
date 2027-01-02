@@ -496,6 +496,8 @@ const WIDE_MARKDOWN_BLOCK_OPTIONS = {
 const TURN_FOLD_HEIGHT = 42;
 // Rows re-measure within a few frames of a width change.
 const REFLOW_ANCHOR_TTL_MS = 1_000;
+/** The longest a feed opening at the last question stays hidden while it scrolls there. */
+const OPEN_ANCHOR_REVEAL_MS = 120;
 const FEED_PADDING_TOP = 12;
 const VIEWED_IMAGE_GAP = 8;
 const USER_BUBBLE_HORIZONTAL_PADDING = 3.5 * 3.5;
@@ -545,6 +547,8 @@ export interface ThreadFeedProps {
   readonly feed: ReadonlyArray<ThreadFeedEntry>;
   readonly pendingHandoff?: HandoffEndpoints | null;
   readonly mergeBackPending?: boolean;
+  /** The label of the Factory turn each message opens, keyed by message id. */
+  readonly turnDividers?: ReadonlyMap<string, string>;
   /** Thread states that close the feed: background work, then snooze or settle. */
   readonly statusLines?: ReadonlyArray<ThreadStatusLineModel>;
   readonly footer?: ReactNode;
@@ -4632,9 +4636,12 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const [loadedListKey, setLoadedListKey] = useState<string | null>(null);
   const [landedListKey, setLandedListKey] = useState<string | null>(null);
   // LegendList reports ready, and shows its rows, while rows measured during its initial scroll can
-  // still leave it hundreds of points short of the end; isAtEnd stays true through that.
+  // still leave it hundreds of points short of the end; isAtEnd stays true through that. Only end
+  // tracking and history loading wait for this. The messages themselves show as soon as the list does.
   const settling = props.feed.length > 0 && landedListKey !== feedThreadKey;
   const landingFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [anchorRevealedListKey, setAnchorRevealedListKey] = useState<string | null>(null);
+  const anchorRevealTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reportMetrics = (ready: boolean) => {
     const state = listRef.current?.getState();
     if (!state) return;
@@ -4666,6 +4673,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   useEffect(
     () => () => {
       if (landingFallback.current !== null) clearTimeout(landingFallback.current);
+      if (anchorRevealTimer.current !== null) clearTimeout(anchorRevealTimer.current);
       if (autoLoadSettleFrameRef.current !== null) {
         cancelAnimationFrame(autoLoadSettleFrameRef.current);
         autoLoadSettleFrameRef.current = null;
@@ -4700,6 +4708,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const jumpToMessageId = props.jumpToMessageId ?? openAnchorMessageId ?? null;
   const jumpsToOpenAnchor = !props.jumpToMessageId && jumpToMessageId !== null;
   const jumpReady = !!jumpToMessageId && loadedListKey === feedThreadKey;
+  // The list draws at the end first, so an opening that scrolls up to the last question would show
+  // the wrong place. It stays hidden for that one scroll, a few frames.
+  const hidden = settling && jumpsToOpenAnchor && anchorRevealedListKey !== feedThreadKey;
   if (jumpReady && revealedMessageId !== jumpToMessageId) {
     setInteractionState((current) => ({ ...current, revealedMessageId: jumpToMessageId }));
   }
@@ -4778,8 +4789,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     const state = listRef.current?.getState();
     if (!state) return;
     const position = replyRowId === null ? undefined : state.positionByKey(replyRowId);
-    // Offered as soon as the list has placed its rows, while the feed is still hidden to land at
-    // its end, so the room the control takes is made before the first frame shows.
+    // Offered as soon as the list has placed its rows, while the feed still settles at its end, so
+    // the room the control takes is made with the first frames.
     const next =
       loadedListKey !== feedThreadKey
         ? null
@@ -4814,6 +4825,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const historyLoading = props.historyControls?.loading ?? false;
   const listExtraData = {
     appearance: listAppearanceData,
+    turnDividers: props.turnDividers,
     pendingFoldMessageId,
     setupAnchorId: presentedFeed[setupAnchorIndex]?.id,
     setupFoldRowId,
@@ -5495,6 +5507,14 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       >
         <ThreadMediaVisibility rowId={info.item.id} setRetainedRowId={setRetainedMediaRowId}>
           {gapControls(info.item.id)}
+          <FactoryTurnDivider
+            label={
+              info.item.type === "message"
+                ? props.turnDividers?.get(info.item.message.id)
+                : undefined
+            }
+            iconColor={iconSubtleColor}
+          />
           {info.item.type === "message" &&
           info.item.message.projectedItem?.item.type === "user_message" &&
           info.item.message.projectedItem.item.freshContext ? (
@@ -5604,14 +5624,14 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           className="flex-1"
           style={splitLayout && viewportWidth > 0 ? { width: viewportWidth } : undefined}
         >
-          {perfProbe && !settling && props.feed.length > 0 ? (
+          {perfProbe && !hidden && loadedListKey === feedThreadKey && props.feed.length > 0 ? (
             <PerfContentMark key={feedThreadKey} probe={perfProbe} thread={feedThreadKey} />
           ) : null}
           {/* oxlint-disable-next-line t3code/require-registered-list-scroll -- ThreadFeedScrollView is passed through the iOS-only spread below; the prop rejects undefined. */}
           <KeyboardAwareLegendList
             ref={attachList}
             dataKey={feedThreadKey}
-            style={settling ? { flex: 1, opacity: 0 } : { flex: 1 }}
+            style={hidden ? { flex: 1, opacity: 0 } : { flex: 1 }}
             // RN 0.81+ drops inset-area touches (facebook/react-native#54123), making blank post-send space unscrollable.
             applyWorkaroundForContentInsetHitTestBug
             {...(Platform.OS === "ios" ? { ScrollViewComponent: ThreadFeedScrollView } : {})}
@@ -5668,8 +5688,14 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onReady={() => {
               setLoadedListKey(feedThreadKey);
               reportMetrics(true);
-              // Never leave the feed hidden if end following stalls short of the end.
+              if (landingFallback.current !== null) clearTimeout(landingFallback.current);
+              if (anchorRevealTimer.current !== null) clearTimeout(anchorRevealTimer.current);
+              // Never hold history loading back if end following stalls short of the end.
               landingFallback.current = setTimeout(() => setLandedListKey(feedThreadKey), 1000);
+              anchorRevealTimer.current = setTimeout(
+                () => setAnchorRevealedListKey(feedThreadKey),
+                OPEN_ANCHOR_REVEAL_MS,
+              );
             }}
             onLayout={handleMetricsChange}
             onMetricsChange={({ headerSize }) => {
@@ -5806,6 +5832,19 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     </PresentationSource>
   );
 });
+
+function FactoryTurnDivider(props: {
+  readonly label: string | undefined;
+  readonly iconColor: string | import("react-native").ColorValue;
+}) {
+  return props.label ? (
+    <ThreadContextDivider
+      label={props.label}
+      icon="arrow.triangle.branch"
+      iconColor={props.iconColor}
+    />
+  ) : null;
+}
 
 function ThreadFeedGapControl(props: { loading?: boolean; onLoad: () => Promise<unknown> }) {
   const gt = useGT();

@@ -2,9 +2,9 @@ import {
   createListedThreadGroupsCache,
   createThreadGroupDestinationsCache,
 } from "@t3tools/client-runtime/state/thread-groups";
+import { ACTIVE_THREADS_PAGE_COUNT } from "@t3tools/client-runtime/state/active-row-window";
 import {
-  THREAD_LIST_SETTLED_INITIAL_COUNT,
-  THREAD_LIST_SETTLED_PAGE_COUNT,
+  THREAD_SEARCH_RESULTS_PAGE_COUNT,
   threadGroupHeadingPermissions,
 } from "@t3tools/client-runtime/state/thread-list";
 import { useGT, useMessages } from "gt-react-native";
@@ -78,6 +78,7 @@ import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspace
 import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import { useThreadListSearchMatches } from "../threads/useThreadListSearchMatches";
 import {
+  useThreadListLimits,
   useThreadListProjectFolders,
   useThreadList,
   useThreadListSnoozePresets,
@@ -92,6 +93,7 @@ import { threadListEnvironmentsAtom } from "../../state/presentation";
 import { threadRowPermissionsAtom } from "../../state/thread-row-permissions-atom";
 import { DEFAULT_THREAD_ROW_PERMISSIONS } from "../../state/thread-row-permissions";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
+import { environmentThreadShells } from "../../state/threads";
 import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import { showMoreOlderSettled } from "../../state/olderSettledShelf";
 import { useThreadRowLayout, useThreadSwipes } from "../threads/thread-row-layout";
@@ -125,6 +127,7 @@ import {
   ThreadFocusShelf,
   ThreadFocusSwitch,
   useThreadFocus,
+  useWarmListedLineup,
 } from "../threads/ThreadFocus";
 import { useThreadListShelfPreferences } from "../threads/use-thread-list-shelf-preferences";
 import type { HomeListFilterMenuEnvironment } from "./home-list-filter-menu";
@@ -187,6 +190,11 @@ interface HomeScreenProps {
   readonly onArchiveThread: (thread: EnvironmentThreadShell) => void;
   readonly onDeleteThread: (thread: EnvironmentThreadShell) => void;
   readonly onSettleThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
+  readonly onCompleteFactoryTask: (
+    nodeId: string,
+    environmentId: EnvironmentId,
+    expectedRevision?: number,
+  ) => Promise<boolean>;
   readonly onSnoozeThread: (
     thread: EnvironmentThreadShell,
     snoozedUntil: string,
@@ -299,6 +307,10 @@ export function HomeScreen(props: HomeScreenProps) {
     props.selectedEnvironmentId,
   );
   const selectedThreadKey = activeNewTask ? null : focus.selectedThreadKey;
+  const openTaskKeys = useMemo(
+    () => new Set(focus.openTaskKeys === "" ? [] : focus.openTaskKeys.split("\n")),
+    [focus.openTaskKeys],
+  );
   const fullSwipeWidth = primaryColumn && columnMetrics ? columnMetrics.width - 20 : undefined;
   const queuedThreadKeys = useQueuedThreadKeys();
   const openSwipeableRef = useRef<SwipeableMethods | null>(null);
@@ -467,6 +479,18 @@ export function HomeScreen(props: HomeScreenProps) {
     selectedThreadKey,
   });
   const handleSettleThread = props.onSettleThread;
+  const { onCompleteFactoryTask } = props;
+  const factoryEnvironmentId = focus.environmentId;
+  const handleCompleteTask = (
+    nodeId: string,
+    environmentId: EnvironmentId | null,
+    expectedRevision?: number,
+  ) => {
+    const target = environmentId ?? factoryEnvironmentId;
+    return target === null
+      ? Promise.resolve(false)
+      : onCompleteFactoryTask(nodeId, target, expectedRevision);
+  };
   const handleSnoozeThread = props.onSnoozeThread;
   const handleUnsnoozeThread = props.onUnsnoozeThread;
   const handlePinThread = props.onPinThread;
@@ -478,15 +502,9 @@ export function HomeScreen(props: HomeScreenProps) {
   const handleDeleteThread = props.onDeleteThread;
   const handleUnsettleThread = props.onUnsettleThread;
   const [noticeClearance, setNoticeClearance] = useState(0);
-  const [settledVisibleCount, setSettledVisibleCount] = useState(THREAD_LIST_SETTLED_INITIAL_COUNT);
-  const settledResetKey = `${props.selectedEnvironmentId ?? "all"}:${projectScopeKey ?? "all"}:${props.searchQuery.trim()}`;
-  const [lastSettledResetKey, setLastSettledResetKey] = useState(settledResetKey);
-  if (lastSettledResetKey !== settledResetKey) {
-    setLastSettledResetKey(settledResetKey);
-    setSettledVisibleCount(THREAD_LIST_SETTLED_INITIAL_COUNT);
-  }
-  const showMoreSettled = () =>
-    setSettledVisibleCount((count) => count + THREAD_LIST_SETTLED_PAGE_COUNT);
+  const limitsResetKey = `${props.selectedEnvironmentId ?? "all"}:${projectScopeKey ?? "all"}:${props.searchQuery.trim()}`;
+  const { settledLimit, activeLimit, searchLimit, showMoreSettled, showMoreThreads } =
+    useThreadListLimits(limitsResetKey);
   const {
     loaded: shelfPreferencesLoaded,
     settledShelfExpanded,
@@ -518,7 +536,11 @@ export function HomeScreen(props: HomeScreenProps) {
     collapsedKeys: collapsedProjectFolderKeys,
     selectedThreadKey,
   });
-  const now = useThreadListNow(props.threads);
+  const now = useThreadListNow(props.threads, {
+    live: props.visible,
+    focusThreads: focus.layout?.allThreads,
+  });
+  const rings = useAtomValue(environmentThreadShells.ringsAtom);
   const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
   const {
     providersByEnvironmentId,
@@ -585,7 +607,10 @@ export function HomeScreen(props: HomeScreenProps) {
     activeReorderEnvironmentIds,
     queuedThreadKeys,
     highPriorityThreadKeys,
-    settledLimit: settledVisibleCount,
+    settledLimit,
+    activeLimit,
+    searchLimit,
+    rings,
     now,
     pendingOrder,
     shelfPreferencesLoaded,
@@ -612,6 +637,7 @@ export function HomeScreen(props: HomeScreenProps) {
     }
     onSelectThread(thread);
   };
+  useWarmListedLineup(threadListItems, props.visible);
   const visibleThreads = threadListItems.flatMap((item) =>
     item.type === "list-thread" ? [item.item.thread] : [],
   );
@@ -828,6 +854,16 @@ export function HomeScreen(props: HomeScreenProps) {
           pane={sidebarSurface ? "sidebar" : "screen"}
         />
       );
+    if (item.type === "list-active-more") {
+      return (
+        <ThreadListShowMoreRow
+          pane={sidebarSurface ? "sidebar" : "screen"}
+          hiddenCount={item.hiddenCount}
+          pageCount={hasSearchQuery ? THREAD_SEARCH_RESULTS_PAGE_COUNT : ACTIVE_THREADS_PAGE_COUNT}
+          onPress={() => showMoreThreads(hasSearchQuery)}
+        />
+      );
+    }
     if (item.type === "list-working-shelf") {
       return (
         <ThreadListWorkingShelfHeader
@@ -878,7 +914,12 @@ export function HomeScreen(props: HomeScreenProps) {
         threadSwipes={threadSwipes}
         rowLayout={rowLayout}
         pane={sidebarSurface ? "sidebar" : "screen"}
-        selected={threadKey === selectedThreadKey}
+        selected={
+          threadKey === selectedThreadKey ||
+          (!activeNewTask &&
+            item.item.factory !== undefined &&
+            openTaskKeys.has(item.item.rosterKey ?? ""))
+        }
         selectionMode={selectionMode}
         multiSelected={selectedThreadKeys.has(threadKey)}
         onStartMultiSelect={startSelection}
@@ -914,6 +955,8 @@ export function HomeScreen(props: HomeScreenProps) {
         resolvedSnoozePresets={resolvedSnoozePresets.get(thread.environmentId)}
         snoozeWakeLabelText={item.snoozeWakeLabelText}
         timeLabel={item.timeLabel}
+        timeFixed={item.item.countdown != null && item.item.countdownAt === undefined}
+        countdownAt={item.item.countdownAt}
         showTrailingDivider={item.showTrailingDivider}
         project={projectByKey.get(scopedProjectKey(thread.environmentId, thread.projectId)) ?? null}
         projectDisplayName={
@@ -947,6 +990,7 @@ export function HomeScreen(props: HomeScreenProps) {
         canMoveThreads={rowPermissions.canMoveThreads}
         settlementSupported={settlementEnvironmentIds.has(thread.environmentId)}
         onSettleThread={handleSettleThread}
+        onCompleteTask={handleCompleteTask}
         snoozeSupported={snoozeEnvironmentIds.has(thread.environmentId)}
         snoozePresets={snoozePresetsByEnvironmentId.get(thread.environmentId)}
         pinningSupported={pinningEnvironmentIds.has(thread.environmentId)}
@@ -989,12 +1033,15 @@ export function HomeScreen(props: HomeScreenProps) {
     snoozePresetsByEnvironmentId,
     rowPermissionsByEnvironmentId,
     environmentLabelsById,
-    searchQuery: props.searchQuery,
+    // The query the listed matches are for, which is the one the rows highlight.
+    searchQuery: hasSearchQuery ? threadSearch.query : "",
+    openTaskKeys,
     selectedThreadKey,
     factoryManagerKey: focus.manager.key,
     selectionMode,
     selectedThreadKeys,
-    preferredFolderProjectKey,
+    // Only a folder's heading reads these, and opening a chat can change the preferred project.
+    preferredFolderProjectKey: boringSidebarEnabled ? preferredFolderProjectKey : null,
     folderScopeByKey,
     threadSearchMatchByKey,
     rowLayout,

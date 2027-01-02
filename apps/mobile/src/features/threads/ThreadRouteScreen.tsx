@@ -708,7 +708,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
 }
 
 function ThreadRouteHeader(
-  props: Omit<ComponentProps<typeof ThreadHeader>, "subtitle"> & {
+  props: Omit<ComponentProps<typeof ThreadHeader>, "subtitle" | "subtitleIsStatus"> & {
     readonly project: EnvironmentProject | null;
     readonly statusLabel: string | null;
     readonly statusAccent: boolean;
@@ -731,6 +731,7 @@ function ThreadRouteHeader(
     <ThreadHeader
       {...headerProps}
       subtitle={subtitle}
+      subtitleIsStatus={statusLabel !== null}
       subtitleAccent={statusLabel !== null && statusAccent}
     />
   );

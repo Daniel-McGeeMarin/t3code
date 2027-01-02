@@ -10,9 +10,14 @@ const harness = vi.hoisted(() => ({
   getState: (): unknown => undefined,
   getRoute: (): unknown => undefined,
   inspectorSupported: true,
+  opening: [] as string[],
 }));
 
 vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
+vi.mock("../../state/threads", () => ({
+  startOpeningEnvironmentThread: (environmentId: string, threadId: string) =>
+    harness.opening.push(`${environmentId}:${threadId}`),
+}));
 vi.mock("../layout/adaptive-workspace-context", () => ({
   useWorkspacePaneState: () => ({ fileInspector: { supported: harness.inspectorSupported } }),
 }));
@@ -146,6 +151,20 @@ it("opens a subagent from the Agents sheet without replacing the parent thread",
     key: screen.parentKey,
     params: { ...screen.source, inspector },
   });
+});
+
+it("starts loading a directly opened chat, and not one read through another server", () => {
+  using screen = setup(false, false, false);
+  harness.opening.length = 0;
+  screen.openLinked("parent");
+  screen.openLinkedRead(
+    { environmentId: EnvironmentId.make("linked-vm"), threadId: ThreadId.make("there") },
+    { viaEnvironmentId: EnvironmentId.make("remote-environment"), label: "fs-17" },
+    null,
+  );
+  expect(harness.opening).toEqual([]);
+  screen.openLinked("child");
+  expect(harness.opening).toEqual(["remote-environment:child"]);
 });
 
 it.each(["main chat", "parent chat", "delegate"])(

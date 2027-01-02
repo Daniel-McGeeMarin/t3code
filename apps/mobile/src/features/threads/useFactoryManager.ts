@@ -1,7 +1,7 @@
 import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { factoryRosterServer, createFactoryTasksAtom } from "@t3tools/client-runtime/state/focus";
+import { factoryRosterServer } from "@t3tools/client-runtime/state/focus";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -28,6 +28,9 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import type { OpenThread } from "../home/HostPressurePill";
 import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import { resolveFactoryManagerThread } from "./factoryManager";
+import { factoryTasksAtom } from "./useFactoryRun";
+
+export { factoryTasksAtom };
 
 /** The new chat's name. A thread title is the user's data, so it is not translated. */
 export const FACTORY_MANAGER_TITLE = "Factory Manager";
@@ -59,12 +62,6 @@ export type FactoryManagerSlot =
   | { readonly state: "empty" }
   | { readonly state: "loading" }
   | { readonly state: "occupied"; readonly thread: EnvironmentThreadShell };
-
-/** Every Factory task this device knows, including those the board no longer lists. */
-export const factoryTasksAtom = createFactoryTasksAtom(
-  focusEnvironment,
-  defaultGraphEnvironmentAtom,
-);
 
 /**
  * The Factory Manager slot: one normal chat kept above the lineup. The slot is a setting on the

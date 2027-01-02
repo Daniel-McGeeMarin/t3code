@@ -15,12 +15,16 @@ import {
   formatIncidentClock,
   formatModelBadge,
   incidentDowntimeMetrics,
+  incidentServerNow,
   primaryIncidentChatRef,
   productionOverviewState,
   readIncidentFeed,
+  reconcileIncidentRoom,
   replicaParitySummary,
+  resolveUnifiedIncidentSelection,
   selectUnifiedIncidents,
   sortAffectedCustomers,
+  unifiedIncidentLookupId,
 } from "./incidentCommand.ts";
 import type { FocusServer } from "./focusServer.ts";
 
@@ -198,6 +202,111 @@ describe("incidentCommand", () => {
     expect(findUnifiedIncident(items, "platform:pickup:us-east-1")?.incident.id).toBe(
       "task-lead-1",
     );
+  });
+
+  it("keeps the newest copy of an incident: live, then generation, then server time", () => {
+    const copy = (
+      environmentId: EnvironmentId,
+      status: "live" | "stale",
+      generation: number,
+      serverTime: string,
+    ) => ({
+      environmentId,
+      status,
+      feed: {
+        environmentId,
+        serverTime,
+        production: sampleProduction(),
+        incidents: [sampleIncident({ generation })],
+      },
+    });
+    const early = "2026-12-25T07:15:00Z";
+    const late = "2026-12-25T07:15:10Z";
+    const pick = (...feeds: ReturnType<typeof copy>[]) => {
+      const [item] = selectUnifiedIncidents(feeds);
+      return [item?.environmentId, item?.incident.generation, item?.serverTime];
+    };
+    expect(pick(copy(envA, "live", 2, late), copy(envB, "live", 3, early))).toEqual([
+      envB,
+      3,
+      early,
+    ]);
+    expect(pick(copy(envA, "live", 3, early), copy(envB, "live", 3, late))).toEqual([
+      envB,
+      3,
+      late,
+    ]);
+    expect(pick(copy(envA, "stale", 4, late), copy(envB, "live", 3, early))).toEqual([
+      envB,
+      3,
+      early,
+    ]);
+  });
+
+  it("never turns a running clock back when a server repeats its cached answer", () => {
+    const room = (fetchedAtMs: number, serverTime = "2026-12-25T07:15:00Z") => ({
+      loading: false,
+      feeds: [
+        {
+          environmentId: envA,
+          status: "live" as const,
+          fetchedAtMs,
+          feed: {
+            environmentId: envA,
+            serverTime,
+            production: sampleProduction(),
+            incidents: [sampleIncident()],
+          },
+        },
+      ],
+    });
+    const now = (shown: ReturnType<typeof room>, at: number) => {
+      const { feed, fetchedAtMs } = shown.feeds[0]!;
+      return incidentServerNow({ serverTime: feed.serverTime, fetchedAtMs }, at);
+    };
+    const first = room(1_000);
+    const before = now(first, 6_000);
+    const second = reconcileIncidentRoom(first, room(6_000));
+    const third = reconcileIncidentRoom(second, room(11_000));
+    expect(now(second, 6_000)).toBe(before);
+    expect(now(third, 11_000)).toBe(before + 5_000);
+    // A new answer brings its own anchor.
+    expect(
+      reconcileIncidentRoom(third, room(16_000, "2026-12-25T07:15:15Z")).feeds[0]!.fetchedAtMs,
+    ).toBe(16_000);
+    // A poll that only toggled its waiting flag hands back the same room.
+    expect(reconcileIncidentRoom(third, { ...third, feeds: [...third.feeds] })).toBe(third);
+    expect(reconcileIncidentRoom(third, { ...third, loading: true })).not.toBe(third);
+  });
+
+  it("opens a merged or pager link on the incident that owns it, and says when none does", () => {
+    const [lead] = selectUnifiedIncidents([
+      {
+        environmentId: envA,
+        status: "live",
+        feed: {
+          environmentId: envA,
+          serverTime: "2026-12-25T07:15:00Z",
+          production: sampleProduction(),
+          incidents: [sampleIncident()],
+        },
+      },
+    ]);
+    const items = [lead!];
+    const pager = { items, requestedId: "pager-generation", aliasId: "task-lead-1" };
+    expect(unifiedIncidentLookupId(pager)).toBeNull();
+    expect(resolveUnifiedIncidentSelection(pager).selected).toBe(lead);
+
+    const merged = { items: [], requestedId: "task-merged-away" };
+    expect(unifiedIncidentLookupId(merged)).toBe("task-merged-away");
+    expect(resolveUnifiedIncidentSelection({ ...merged, lookupItems: items }).selected).toBe(lead);
+    expect(resolveUnifiedIncidentSelection({ ...merged, loading: true }).missing).toBe(false);
+    expect(resolveUnifiedIncidentSelection({ ...merged, uncovered: true })).toEqual({
+      selected: undefined,
+      missing: true,
+      hasUncoveredGap: true,
+    });
+    expect(resolveUnifiedIncidentSelection({ items }).selected).toBe(lead);
   });
 
   it("computes live ticking downtime anchored against serverTime and freezes on recovery", () => {

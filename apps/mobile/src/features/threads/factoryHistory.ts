@@ -35,7 +35,7 @@ export const factoryHistoryLabels = {
   decision: "Decision",
 };
 
-/** A short history reads at a glance; only a longer one earns a search box. */
+/** A short history in the sidebar reads at a glance; only a longer one earns a search box. */
 export const HISTORY_FILTER_THRESHOLD = 6;
 
 /** The name a row shows. Search ranges for a title count into this string. */
@@ -84,9 +84,11 @@ export function searchLineupHistory(
   query: string,
   now: number,
 ): ReadonlyArray<FactorySearchRowMatch & { readonly row: FocusLineupHistoryRow }> {
-  return rankLineupHistory(rows, rows.length > HISTORY_FILTER_THRESHOLD ? query : "", now).map(
-    ({ item, ranges, hint }) => ({ row: item, ranges, hint: factorySearchExcerpt(hint) }),
-  );
+  return rankLineupHistory(rows, query, now).map(({ item, ranges, hint }) => ({
+    row: item,
+    ranges,
+    hint: factorySearchExcerpt(hint),
+  }));
 }
 
 export function filterLineupHistory(
@@ -94,7 +96,7 @@ export function filterLineupHistory(
   query: string,
   now: number = Date.now(),
 ) {
-  return rows.length > HISTORY_FILTER_THRESHOLD && foldSearchQuery(query)
+  return foldSearchQuery(query)
     ? searchLineupHistory(rows, query, now).map(({ row }) => row)
     : rows;
 }

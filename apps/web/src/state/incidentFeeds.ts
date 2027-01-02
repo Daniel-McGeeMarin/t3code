@@ -2,6 +2,7 @@ import type { FocusServer } from "@t3tools/client-runtime/state/focus";
 import {
   isFactoryIncidentServer,
   readIncidentFeed,
+  reconcileIncidentRoom,
   type IncidentFeedEntry,
 } from "@t3tools/client-runtime/state/incident-command";
 import type { UnifiedIncidentFeed } from "@t3tools/contracts/factory";
@@ -37,20 +38,11 @@ function incidentFeedsAtom(
       else if (read === "unavailable" || read === "unsupported") unavailable = true;
       else feeds.push(read);
     }
-    // A poll toggles its waiting flag twice. Only a new answer re-renders the page.
-    const previous = Option.getOrNull(get.self<IncidentFeeds>());
-    return previous &&
-      previous.loading === loading &&
-      previous.unavailable === unavailable &&
-      previous.feeds.length === feeds.length &&
-      previous.feeds.every(
-        (entry, i) =>
-          entry.environmentId === feeds[i]?.environmentId &&
-          entry.status === feeds[i]?.status &&
-          entry.feed === feeds[i]?.feed,
-      )
-      ? previous
-      : { feeds, loading, unavailable };
+    return reconcileIncidentRoom(Option.getOrNull(get.self<IncidentFeeds>()), {
+      feeds,
+      loading,
+      unavailable,
+    });
   }).pipe(Atom.withLabel(label));
 }
 

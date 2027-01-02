@@ -6,10 +6,9 @@ import { useFactoryLineup } from "../../hooks/useFactoryRoster";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useTaskPages } from "../../hooks/useTaskPages";
 import {
-  graphIndex,
+  getCachedGraphIndex,
   mergeTaskPages,
   needsTaskDetail,
-  type GraphIndex,
 } from "@t3tools/client-runtime/state/task-graph";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -157,16 +156,6 @@ function GraphSession({
   );
 }
 
-const graphIndexCache = new WeakMap<FactoryGraphResponse, GraphIndex>();
-
-function memoGraphIndex(data: FactoryGraphResponse): GraphIndex {
-  const cached = graphIndexCache.get(data);
-  if (cached) return cached;
-  const built = graphIndex(data);
-  graphIndexCache.set(data, built);
-  return built;
-}
-
 function PagedGraph({
   data,
   selected,
@@ -200,7 +189,7 @@ function PagedGraph({
     done ? (data.completedCursor ?? "") : null,
   );
   const results = useTaskPages({ environmentId, q, status: "all" }, q ? "" : null);
-  const initial = selected ? memoGraphIndex(data).tasks.get(selected) : null;
+  const initial = selected ? getCachedGraphIndex(data).tasks.get(selected) : null;
   const needsDetail = !!selected && (!initial || needsTaskDetail(initial));
   const detail = useEnvironmentQuery(
     needsDetail && selected
@@ -325,7 +314,7 @@ function PagedGraph({
     <GraphSearchContext.Provider value={setQuery}>
       <AstraGraphView
         data={graph}
-        index={memoGraphIndex(graph)}
+        index={getCachedGraphIndex(graph)}
         commands={commands}
         lineup={lineup}
         readOnly={readOnly}

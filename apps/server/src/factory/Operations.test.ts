@@ -4876,6 +4876,13 @@ it.effect(
       expect(decoded.production.converged).toBe(false);
       expect(decoded.incidents).toHaveLength(1);
       expect(decoded.incidents[0]?.coordination.activeFixTaskId).toBe("task-fix-1");
+
+      // The graph is down here, so the known incident chats stay protected but the set is partial.
+      const protection = yield* ops.protectedThreads();
+      expect(protection.complete).toBe(false);
+      expect([...protection.threadIds]).toEqual(
+        expect.arrayContaining(["thread-cmd", "thread-abs", "thread-fix"]),
+      );
       expect(decoded.incidents[0]?.coordination.fixes[0]?.delivery?.prNumber).toBe(748);
 
       const single = yield* ops.incident("task-absorbed-1");
@@ -4900,6 +4907,9 @@ it.effect(
 it.effect("caches incidents/digest reads and bounds initial completed graph nodes", () =>
   Effect.gen(function* () {
     let incidentCalls = 0;
+    let incidentsDown = false;
+    let emergencies: object[] = [];
+    let lookupStatus = 503;
     let digestCalls = 0;
     const completedNodes = Array.from({ length: 65 }, (_, index) => {
       const id = `done-${String(index + 1).padStart(3, "0")}`;
@@ -5000,8 +5010,11 @@ it.effect("caches incidents/digest reads and bounds initial completed graph node
     yield* server.serve(
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
+        if (request.url === "/v1/incidents/unlisted-emergency")
+          return HttpServerResponse.jsonUnsafe({}, { status: lookupStatus });
         if (request.url.startsWith("/v1/incidents")) {
           incidentCalls += 1;
+          if (incidentsDown) return HttpServerResponse.jsonUnsafe({}, { status: 503 });
           return HttpServerResponse.jsonUnsafe({
             server_time: time,
             production: {
@@ -5060,7 +5073,7 @@ it.effect("caches incidents/digest reads and bounds initial completed graph node
         if (request.url === "/v1/board") {
           return HttpServerResponse.jsonUnsafe({
             tasks: [],
-            emergencies: [],
+            emergencies,
             needsYou: [],
             running: [],
             sleeping: [],
@@ -5098,7 +5111,9 @@ it.effect("caches incidents/digest reads and bounds initial completed graph node
       new FactoryClient(url, "operator"),
     );
     yield* factory.reconcile();
-    const { ops } = yield* setup.pipe(Effect.provideService(Authority.FactoryAuthority, factory));
+    const { ops, options } = yield* setup.pipe(
+      Effect.provideService(Authority.FactoryAuthority, factory),
+    );
 
     yield* ops.incidents({ recentHours: 24, limit: 20 });
     yield* ops.incidents({ recentHours: 24, limit: 20 });
@@ -5132,5 +5147,53 @@ it.effect("caches incidents/digest reads and bounds initial completed graph node
     const detail = yield* ops.getTask({ environmentId, nodeId: "blocked-1" });
     expect(detail.node.blockedBy).toEqual(["blocker-1"]);
     expect(detail.edges).toEqual([{ from: "blocker-1", to: "blocked-1", kind: "blocks" }]);
+
+    const sql = yield* SqlClient.SqlClient;
+    for (const [threadId, taskId, state] of [
+      ["turn-of-open-task", "blocked-1", "stopped"],
+      ["turn-of-done-task", "done-001", "stopped"],
+      ["turn-in-progress", "unlisted", "active"],
+    ])
+      yield* sql`INSERT INTO factory_leases(thread_id,environment_id,factory_task_id,lease_id,fencing_token,attempt_num,autonomy,branch_name,state,lease_json)
+        VALUES(${threadId},${environmentId},${taskId},${threadId},1,1,'auto','main',${state},'{}')`;
+    // Nothing warmed these caches, so protection has to read the incidents itself.
+    yield* ops.clear;
+    incidentCalls = 0;
+    const protection = yield* ops.protectedThreads();
+    expect(protection.complete).toBe(true);
+    expect(incidentCalls).toBe(1);
+    expect(yield* ops.hasLiveLease(ThreadId.make("turn-in-progress"))).toBe(true);
+    expect(yield* ops.hasLiveLease(ThreadId.make("turn-of-open-task"))).toBe(false);
+    expect([...protection.threadIds]).toEqual(
+      expect.arrayContaining(["turn-in-progress", "turn-of-open-task"]),
+    );
+    expect(protection.threadIds).not.toContain("turn-of-done-task");
+    expect(protection.threadIds).not.toContain("thread-old-historical");
+
+    // An outage past the cache lifetime still serves the last feed, marked as no longer live.
+    incidentsDown = true;
+    yield* TestClock.adjust("20 seconds");
+    for (const feed of [
+      yield* ops.incidents({ recentHours: 24, limit: 20 }),
+      yield* ops.incidents({ recentHours: 24, limit: 20 }),
+      (yield* ops.strip()).incidentFeed,
+    ])
+      expect(feed?.production).toMatchObject({ status: "healthy", stale: true });
+    expect(incidentCalls).toBe(2);
+
+    // Any source that may be hiding an incident chat makes the protected set incomplete.
+    const isComplete = ops.protectedThreads().pipe(Effect.map(({ complete }) => complete));
+    expect(yield* isComplete).toBe(false);
+    incidentsDown = false;
+    yield* TestClock.adjust("61 seconds");
+    expect(yield* isComplete).toBe(true);
+    emergencies = [{ ...openNodes[0]!.task, id: "unlisted-emergency", is_emergency: true }];
+    yield* TestClock.adjust("20 seconds");
+    expect(yield* isComplete).toBe(false);
+    lookupStatus = 404;
+    expect(yield* isComplete).toBe(true);
+    options.pagerExit = 1;
+    yield* TestClock.adjust("31 seconds");
+    expect(yield* isComplete).toBe(false);
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

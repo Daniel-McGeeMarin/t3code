@@ -20,6 +20,7 @@ import {
   threadGroupHeadingsEqual,
   threadListRowsAreEqual,
   threadTitleActions,
+  withActiveMoreRow,
   type ThreadListItem,
 } from "./threadList.ts";
 
@@ -231,6 +232,76 @@ describe("buildThreadListItems", () => {
       "group:snoozed:group-b:true:true",
       `${settledOpen!.id}:end=true:active=true:wake=false:div=false`,
     ]);
+  });
+
+  it("windows Active by whole groups, keeps rows in use and offers the rest", () => {
+    const base = {
+      ...active!,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      pendingSubagentRequest: null,
+    };
+    const thread = (id: string, minute: number, patch: Partial<typeof base> = {}) => ({
+      ...base,
+      id: ThreadId.make(id),
+      createdAt: `2026-06-01T01:${String(59 - minute).padStart(2, "0")}:00.000Z`,
+      group: null,
+      ...patch,
+    });
+    const group = { id: "group-a", name: "Alpha" };
+    const build = (input: Partial<Parameters<typeof buildThreadListItems>[0]>) =>
+      buildThreadListItems({
+        threads: [
+          thread("grouped-1", 0, { group }),
+          thread("grouped-2", 1, { group }),
+          thread("lone-1", 2),
+          thread("lone-2", 3),
+          thread("asking", 4, { hasPendingApprovals: true }),
+          thread("lone-3", 5),
+          { ...settledOther!, settledOverride: "settled" as const },
+        ],
+        environmentId: null,
+        searchQuery: "",
+        now: NOW,
+        ...input,
+      });
+    const key = (id: string) => `${base.environmentId}:${id}`;
+    const ids = (layout: ReturnType<typeof build>) => layout.items.map((item) => item.thread.id);
+
+    // The heading and the first member fill the window, and the group still lists whole.
+    const windowed = build({ activeLimit: 2, selectedThreadKey: key("lone-2") });
+    expect(ids(windowed)).toEqual(["grouped-2", "grouped-1", "lone-2", "asking", settledOther!.id]);
+    expect(windowed).toMatchObject({
+      activeCount: 6,
+      hiddenActiveCount: 2,
+      settledShelfHeaderIndex: 4,
+    });
+    const rows = withActiveMoreRow(
+      buildThreadListRowItems({ ...windowed, pendingTasks: [] }),
+      windowed.hiddenActiveCount,
+    );
+    expect(rows.map((row) => (row.type === "list-thread" ? row.item.thread.id : row.type))).toEqual(
+      [
+        "list-group",
+        "grouped-2",
+        "grouped-1",
+        "lone-2",
+        "asking",
+        "list-active-more",
+        "list-settled-shelf",
+        settledOther!.id,
+      ],
+    );
+    expect(
+      ids(build({ activeLimit: 2, keepActiveThreadKeys: new Set([key("lone-3")]) })),
+    ).toContain("lone-3");
+    expect(build({})).toMatchObject({ activeCount: 6, hiddenActiveCount: 0 });
+
+    const title = base.title;
+    const all = build({ searchQuery: title });
+    const capped = build({ searchQuery: title, maxSearchResults: 2 });
+    expect(ids(capped)).toEqual(ids(all).slice(0, 2));
+    expect(capped.hiddenSearchCount).toBe(all.items.length - 2);
   });
 
   it("sorts pinned and active threads once per shell update for move order and layout", () => {

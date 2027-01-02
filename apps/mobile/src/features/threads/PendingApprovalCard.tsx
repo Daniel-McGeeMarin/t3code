@@ -46,8 +46,8 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
       decision: "decline",
       label: gt({ context: "verb, rejects the approval request" })`Decline`,
     },
+    { decision: "cancel", label: gt`Cancel` },
   ];
-  const warning = options.find((option) => option.warning)?.warning;
   const canRespond = props.approval.responseCapability === "live";
   const disabled = !canRespond || props.respondingApprovalId === props.approval.requestId;
   const [explanationOpen, setExplanationOpen] = useState(false);
@@ -126,27 +126,34 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
           </T>
         </Text>
       ) : null}
-      {warning ? (
-        <Text className="font-sans text-xs leading-normal text-warning-foreground">{warning}</Text>
-      ) : null}
       <View className="gap-2">
         {options
           .filter((option) => option.scope !== "project" || canRememberApproval)
           .map((option) => (
-            <Button
-              key={option.decision}
-              label={option.scope === "project" ? m(PROJECT_APPROVAL_LABEL) : option.label}
-              tone={
-                option.decision === "accept"
-                  ? "primary"
-                  : option.decision === "decline"
-                    ? "danger"
-                    : "secondary"
-              }
-              disabled={disabled || !props.canOperateThread}
-              onPress={() => void props.onRespond(props.approval.requestId, option.decision)}
-              fullWidth
-            />
+            <View key={option.decision} className="gap-1">
+              <Button
+                label={option.scope === "project" ? m(PROJECT_APPROVAL_LABEL) : option.label}
+                accessibilityHint={option.warning}
+                icon={option.warning ? "exclamationmark.triangle" : undefined}
+                tone={
+                  option.decision === "accept"
+                    ? "primary"
+                    : option.decision === "decline"
+                      ? "danger"
+                      : option.decision === "cancel"
+                        ? "text"
+                        : "secondary"
+                }
+                disabled={disabled || !props.canOperateThread}
+                onPress={() => void props.onRespond(props.approval.requestId, option.decision)}
+                fullWidth
+              />
+              {option.warning ? (
+                <Text className="px-3 text-center font-sans text-xs leading-normal text-warning-foreground">
+                  {option.warning}
+                </Text>
+              ) : null}
+            </View>
           ))}
       </View>
       {!props.canOperateThread ? (

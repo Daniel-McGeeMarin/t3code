@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory and War Room status copy stays in English.
 import { useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
@@ -14,11 +15,25 @@ import {
   type FocusTaskRow,
 } from "@t3tools/client-runtime/state/focus";
 import {
+  fleetEmergencies,
   incidentHasActiveAlert,
   latestWorkChat,
+  taskOwnsThread,
 } from "@t3tools/client-runtime/state/factory-board";
 import {
+  dismissPipelineNotice,
+  selectPipelineNotice,
+  type PipelineHealthDismissals,
+  type PipelineNotice,
+} from "@t3tools/client-runtime/pipeline-health";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import {
+  hasUnseenCompletion,
+  resolveThreadListStatus,
+} from "@t3tools/client-runtime/state/thread-status";
+import {
   customerWatchSummary,
+  getCachedWatchBoard,
   groupWatchByPhase,
   selectCustomerWatch,
   type CustomerWatchItem,
@@ -42,6 +57,7 @@ import { part as gtPart, plural, useGT, useMessages } from "gt-react-native";
 import { useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import * as Dialog from "../../components/ui/Dialog";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { cn } from "../../lib/cn";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -49,6 +65,14 @@ import { useNowMinuteMs } from "../../lib/clock";
 import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  cancelThreadIntentPrefetch,
+  scheduleThreadIntentPrefetch,
+  useWarmLineupThreads,
+  warmFactory,
+  warmFactoryTask,
+  warmWarRoom,
+} from "../../state/threadPrefetch";
 import {
   getComposerDraftSnapshot,
   isComposerDraftEmpty,
@@ -62,7 +86,7 @@ import { FactoryTaskSheet, TurnProgress } from "./FactoryTurns";
 import { TaskRing } from "./ThreadRing";
 import type { FactoryRun } from "./factoryRun";
 import { useEmergencyThreadDisplay } from "./useEmergencyThreadTitle";
-import { useFactoryRun } from "./useFactoryRun";
+import { factoryRunsAtom, useFactoryRun } from "./useFactoryRun";
 import { useFactoryManager } from "./useFactoryManager";
 import { useFactoryRoster } from "./useFactoryRoster";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
@@ -76,6 +100,7 @@ import {
   type FactoryRosterAction,
   type FocusListItem,
   type PersonalTaskListItem,
+  type ThreadListRowItem,
 } from "./threadList";
 
 /** Mitigated incidents can wait for days. The list shows a few, the War Room shows all. */
@@ -83,6 +108,21 @@ const MITIGATED_PREVIEW_COUNT = 3;
 const noThreads = Atom.make<readonly never[]>([]);
 /** The tab just tapped. Its saved preference lands a few async steps later; the list does not wait. */
 const tappedFocusModeAtom = Atom.make<FocusMode | null>(null);
+const noTasks = Atom.make(null);
+
+/** Saves the chats at the top of the listed lineup, so opening one paints from its saved page. */
+export function useWarmListedLineup(items: readonly ThreadListRowItem[], visible: boolean) {
+  useWarmLineupThreads(
+    visible
+      ? items.flatMap((item) =>
+          item.type === "list-thread" && item.item.factory?.shelf === "lineup"
+            ? [{ environmentId: item.item.thread.environmentId, threadId: item.item.thread.id }]
+            : [],
+        )
+      : [],
+  );
+}
+
 export function useThreadFocus(
   searchQuery: string,
   openThreadKey: string | null,
@@ -131,12 +171,26 @@ export function useThreadFocus(
   const openThread = openThreadKey ? parseScopedThreadKey(openThreadKey) : null;
   // An emergency's fix or audit can be another chat's child, and must not light up as its parent.
   const emergencyOpen = useEmergencyThreadDisplay(openThread) !== null;
+  // A task's card stands for every chat of the task, so any of them open lights it up.
+  const openTaskKeys = useAtomValue(active && openThread ? factoryRunsAtom : noTasks, (runs) =>
+    runs === null || openThread === null
+      ? ""
+      : lineup.settings.locked
+          .filter((key) => {
+            const run = key.startsWith("node:") ? runs.tasks.get(key.slice(5)) : undefined;
+            return run !== undefined && taskOwnsThread(run.task, run.environmentId, openThread);
+          })
+          .join("\n"),
+  );
   return {
     available,
     environmentId: graphEnvironmentId,
     explicit: environmentId !== null,
     selected,
     selectedThreadKey: direct ? openThreadKey : ancestor,
+    openThreadKey,
+    /** Roster keys of the lineup tasks the open chat belongs to, one per line. */
+    openTaskKeys,
     /** The chat the Emergency section marks as open. */
     activeThreadKey: emergencyOpen ? openThreadKey : ancestor,
     layout: active
@@ -196,6 +250,217 @@ export function useThreadFocus(
   } as const;
 }
 
+interface IncidentChat {
+  readonly key: string;
+  readonly state: "working" | "done";
+}
+
+/** The chats of live incidents that are at work, or hold an answer nobody has read. */
+const incidentChatsAtom = Atom.make((get): readonly IncidentChat[] => {
+  const shells = get(steadyFocusThreadShellsAtom);
+  return selectCustomerWatch(get(focusEnvironment.servers)).flatMap(
+    ({ incident, thread: ref }): readonly IncidentChat[] => {
+      const shell =
+        ref &&
+        shells.find(
+          (thread) => thread.id === ref.threadId && thread.environmentId === ref.environmentId,
+        );
+      if (!shell) return [];
+      const key = scopedThreadKey(ref);
+      if (incident.waitingForHuman || hasUnseenCompletion(shell)) return [{ key, state: "done" }];
+      const status = resolveThreadListStatus(shell);
+      return status === "preparing" || status === "working" || status === "waiting"
+        ? [{ key, state: "working" }]
+        : [];
+    },
+  );
+});
+
+function useWarRoomStatus(openThreadKey: string | null) {
+  const alert = useAtomValue(focusEnvironment.servers, incidentHasActiveAlert);
+  const calm = useAtomValue(focusEnvironment.servers, (servers) => {
+    const { active, coverage, freshness, health } = getCachedWatchBoard(servers);
+    if (health || active.some((item) => item.tone === "amber")) return "watch";
+    // Nobody reporting trouble is not the same as somebody looking and finding none.
+    return coverage && freshness === "live" ? "clear" : "unknown";
+  });
+  const chat = useAtomValue(incidentChatsAtom, (chats) => {
+    const others = chats.filter(({ key }) => key !== openThreadKey);
+    return others.find(({ state }) => state === "done")?.state ?? others[0]?.state ?? null;
+  });
+  return alert ? ({ state: "alert", chat } as const) : ({ state: calm, chat: null } as const);
+}
+
+const warRoomLabels = {
+  alert: "An incident needs attention",
+  watch: "Watching",
+  unknown: "Coverage unknown",
+  clear: "All clear",
+};
+
+function WarRoomButton({ openThreadKey }: { openThreadKey: string | null }) {
+  const gt = useGT();
+  const navigation = useNavigation();
+  const { state, chat } = useWarRoomStatus(openThreadKey);
+  const detail =
+    chat === "working"
+      ? "Incident chat working"
+      : chat === "done"
+        ? "Incident chat done"
+        : warRoomLabels[state];
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${gt`War Room`}, ${detail}`}
+      className="size-[44px] items-center justify-center rounded-full active:bg-secondary"
+      onPressIn={warmWarRoom}
+      onPress={() => navigation.navigate("CustomerWatch")}
+    >
+      <SymbolView
+        name={
+          state === "alert"
+            ? "exclamationmark.shield.fill"
+            : state === "clear"
+              ? "checkmark.shield"
+              : "exclamationmark.shield"
+        }
+        size={20}
+        tintColorClassName={
+          state === "alert" ? "accent-danger-foreground" : "accent-foreground-muted"
+        }
+      />
+      {chat ? (
+        <View
+          className="absolute top-0 right-0 rounded-full bg-danger-foreground px-1"
+          pointerEvents="none"
+        >
+          <Text className="text-[10px] leading-[14px] font-t3-bold text-screen">
+            {chat === "working" ? "Working" : "Done"}
+          </Text>
+        </View>
+      ) : state === "unknown" ? null : (
+        <View className="absolute top-1.5 right-1.5" pointerEvents="none">
+          <ConnectionStatusDot
+            state={state === "alert" ? "error" : state === "watch" ? "connecting" : "connected"}
+            size={6}
+            pulse={false}
+          />
+        </View>
+      )}
+    </Pressable>
+  );
+}
+
+/** Hidden until the problem changes, or the app starts again. */
+const hiddenNoticesAtom = Atom.make<PipelineHealthDismissals>({}).pipe(Atom.keepAlive);
+
+/** Active fires and a Factory that stopped reporting, above the list whatever tab shows. */
+function FactoryWarnings() {
+  const navigation = useNavigation();
+  const servers = useAtomValue(focusEnvironment.servers);
+  const hidden = useAtomValue(hiddenNoticesAtom);
+  const setHidden = useAtomSet(hiddenNoticesAtom);
+  const notice = selectPipelineNotice(servers, hidden);
+  // A live Factory lists its own emergencies in the HUD above, and owns its empty state too.
+  const hudOwnsFires = servers.some(
+    ({ status, board }) =>
+      status === "live" &&
+      (!!board?.incidentFeed || (board?.factoryHealth?.connected ?? !!board?.board)),
+  );
+  const listed = new Set(fleetEmergencies(servers).map(({ task }) => task.incidentKey));
+  const fires = hudOwnsFires
+    ? []
+    : selectCustomerWatch(servers).filter(
+        (item) => item.phase === "active_fire" && !listed.has(item.incident.id),
+      );
+  const [fire] = fires;
+  if (!fire && !notice) return null;
+  const title = fires.length === 1 ? fire?.incident.title : `${fires.length} active fires`;
+  return (
+    <View className="gap-1 px-3 pb-1">
+      {fire ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Active fire: ${title}. Open in the War Room`}
+          className="min-h-[44px] flex-row items-center gap-2 rounded-xl bg-danger-foreground/10 px-3 active:opacity-60"
+          onPressIn={warmWarRoom}
+          onPress={() => navigation.navigate("CustomerWatch")}
+        >
+          <View className="size-2 rounded-full bg-danger-foreground" />
+          <Text
+            numberOfLines={1}
+            className="min-w-0 flex-1 text-sm font-t3-medium text-danger-foreground"
+          >
+            {title}
+          </Text>
+          <SymbolView
+            name="chevron.right"
+            size={14}
+            tintColorClassName="accent-danger-foreground"
+          />
+        </Pressable>
+      ) : null}
+      {notice ? (
+        <PipelineNoticeRow
+          notice={notice}
+          onHide={() => setHidden(dismissPipelineNotice(hidden, notice))}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+const noticeTitles = {
+  stale: "Factory checks stopped",
+  unreadable: "Factory report unreadable",
+  factory_unreachable: "Factory unreachable",
+  degraded: "Factory checks degraded",
+};
+
+function PipelineNoticeRow({ notice, onHide }: { notice: PipelineNotice; onHide: () => void }) {
+  const m = useMessages();
+  const nowMs = useNowMinuteMs();
+  const { kind, health, detail } = notice;
+  const first = kind === "degraded" ? health?.items[0] : undefined;
+  const title = first?.title || first?.summary || noticeTitles[kind];
+  const reported =
+    kind === "stale" && health?.updatedAt
+      ? formatRelativeTimeLabel(health.updatedAt, m, nowMs)
+      : "";
+  return (
+    <View className="flex-row items-center rounded-xl bg-warning ps-3">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={[title, reported].filter(Boolean).join(", ")}
+        disabled={!detail}
+        className="min-h-[44px] min-w-0 flex-1 flex-row items-center gap-2 active:opacity-60"
+        onPress={() => Dialog.alert(title, detail)}
+      >
+        <SymbolView
+          name="exclamationmark.triangle"
+          size={14}
+          tintColorClassName="accent-warning-foreground"
+        />
+        <Text
+          numberOfLines={1}
+          className="min-w-0 flex-1 text-sm font-t3-medium text-warning-foreground"
+        >
+          {title}
+        </Text>
+        {reported ? <Text className="text-xs text-warning-foreground">{reported}</Text> : null}
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Hide the Factory warning until it changes"
+        className="size-[44px] items-center justify-center active:opacity-60"
+        onPress={onHide}
+      >
+        <SymbolView name="xmark" size={13} tintColorClassName="accent-warning-foreground" />
+      </Pressable>
+    </View>
+  );
+}
+
 export function ThreadFocusSwitch({
   focus,
   compact,
@@ -205,59 +470,41 @@ export function ThreadFocusSwitch({
 }) {
   const gt = useGT();
   const navigation = useNavigation();
-  const tone = useAtomValue(focusEnvironment.servers, (servers) =>
-    incidentHasActiveAlert(servers) ? "red" : (selectCustomerWatch(servers)[0]?.tone ?? null),
+  const alerts = (
+    <>
+      <FactoryHud activeThreadKey={focus.activeThreadKey} />
+      <FactoryWarnings />
+    </>
   );
-  const hud = <FactoryHud activeThreadKey={focus.activeThreadKey} />;
-  if (!focus.available) return hud;
+  if (!focus.available) return alerts;
   return (
     <>
-      {hud}
+      {alerts}
       <View
         className={cn("flex-row items-center gap-1 pb-1", compact ? "pr-1 pl-2.5" : "pr-2 pl-4")}
       >
-        <SegmentedControl<FocusMode | "graph">
-          className="min-w-0 flex-1"
-          role="tab"
-          size={compact ? "compact" : "default"}
-          options={[
-            { value: "focus", label: gt`Lineup` },
-            { value: "all", label: gt`Chats` },
-            { value: "graph", label: gt`Factory` },
-          ]}
-          selected={focus.selected}
-          onSelect={(v) => {
-            if (v !== "graph") focus.select(v);
-            else if (focus.environmentId)
-              navigation.navigate("TaskGraph", {
-                environmentId: focus.environmentId,
-                explicit: focus.explicit,
-              });
-          }}
-        />
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={gt`War Room`}
-          className="size-[44px] items-center justify-center rounded-full active:bg-secondary"
-          onPress={() => navigation.navigate("CustomerWatch")}
-        >
-          <SymbolView
-            name={
-              tone === "red" || tone === "amber" ? "exclamationmark.shield" : "checkmark.shield"
-            }
-            size={20}
-            tintColorClassName="accent-foreground-muted"
+        {/* The control reports no press on its own segments, so any touch on it warms Factory. */}
+        <View className="min-w-0 flex-1" onTouchStart={() => warmFactory(focus.environmentId)}>
+          <SegmentedControl<FocusMode | "graph">
+            role="tab"
+            size={compact ? "compact" : "default"}
+            options={[
+              { value: "focus", label: gt`Lineup` },
+              { value: "all", label: gt`Chats` },
+              { value: "graph", label: gt`Factory` },
+            ]}
+            selected={focus.selected}
+            onSelect={(v) => {
+              if (v !== "graph") focus.select(v);
+              else if (focus.environmentId)
+                navigation.navigate("TaskGraph", {
+                  environmentId: focus.environmentId,
+                  explicit: focus.explicit,
+                });
+            }}
           />
-          {tone ? (
-            <View className="absolute top-1.5 right-1.5" pointerEvents="none">
-              <ConnectionStatusDot
-                state={tone === "red" ? "error" : tone === "amber" ? "connecting" : "connected"}
-                size={6}
-                pulse={tone === "amber"}
-              />
-            </View>
-          ) : null}
-        </Pressable>
+        </View>
+        <WarRoomButton openThreadKey={focus.openThreadKey} />
       </View>
     </>
   );
@@ -292,6 +539,7 @@ export function ThreadFocusShelf({
           <Pressable
             accessibilityRole="button"
             className="min-h-[44px] flex-row items-center justify-center gap-1.5 rounded-full px-4 active:bg-secondary"
+            onPressIn={() => warmFactory(environmentId)}
             onPress={() => navigation.navigate("TaskGraph", { environmentId, explicit })}
           >
             <SymbolView
@@ -352,6 +600,7 @@ export function ThreadFocusShelf({
         row={item.task}
         pane={pane}
         actions={actions}
+        selected={focus.openTaskKeys.split("\n").includes(item.task.rosterKey)}
         rosterAction={
           item.task.inRoster ? "remove" : rosterHasOpenSlot(view.roster) ? "add" : undefined
         }
@@ -367,6 +616,7 @@ export function ThreadFocusShelf({
           accessibilityLabel={gt`Empty slot. Pick a task in Factory`}
           disabled={!environmentId}
           className="my-1 min-h-[44px] flex-row items-center gap-2 rounded-xl border border-dashed border-border px-3 active:opacity-60"
+          onPressIn={() => warmFactory(environmentId)}
           onPress={() => {
             if (environmentId) navigation.navigate("TaskGraph", { environmentId, explicit });
           }}
@@ -390,6 +640,7 @@ export function ThreadFocusShelf({
           "min-h-[44px] flex-row items-center gap-2 active:opacity-60",
           pane === "sidebar" ? "ps-3 pe-3" : "ps-5 pe-5",
         )}
+        onPressIn={() => warmFactory(environmentId)}
         onPress={() => {
           if (environmentId) navigation.navigate("TaskGraph", { environmentId, explicit });
         }}
@@ -605,6 +856,7 @@ function MobileWatch({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={gt`Open the War Room`}
+          onPressIn={warmWarRoom}
           className="size-[44px] items-center justify-center rounded-lg active:bg-secondary"
           onPress={() => navigation.navigate("CustomerWatch")}
         >
@@ -758,11 +1010,14 @@ function MobileTask({
   row,
   pane,
   actions,
+  selected = false,
   rosterAction,
   onRosterAction,
 }: {
   row: FocusTaskRow;
   pane: "screen" | "sidebar";
+  /** A chat of the task is open. */
+  selected?: boolean;
   actions: TaskActions;
   rosterAction?: "add" | "remove" | undefined;
   onRosterAction?: (key: string, action: "add" | "remove") => void;
@@ -829,12 +1084,25 @@ function MobileTask({
   };
   const workChat = task ? latestWorkChat(task, run?.environmentId ?? environmentId) : null;
   return (
-    <View className={cn(pane === "sidebar" ? "ps-3 pe-1.5" : "ps-5 pe-3.5")}>
+    <View
+      className={cn(
+        pane === "sidebar" ? "ps-3 pe-1.5" : "ps-5 pe-3.5",
+        selected && "rounded-xl bg-secondary",
+      )}
+    >
       {task ? <TaskRing task={task} environmentId={environmentId} /> : null}
       <View className={cn("flex-row items-center gap-1", row.receded && "opacity-60")}>
         <Pressable
           accessibilityRole="button"
           accessibilityHint={workChat ? gt`Open chat` : gt`Task details`}
+          accessibilityState={{ selected }}
+          onPressIn={() => {
+            if (workChat) scheduleThreadIntentPrefetch(workChat);
+            else warmFactoryTask(run?.environmentId ?? environmentId, nodeId);
+          }}
+          onPressOut={() => {
+            if (workChat) cancelThreadIntentPrefetch(workChat);
+          }}
           className="min-h-[44px] min-w-0 flex-1 flex-row items-center gap-2 active:opacity-60"
           onPress={() => {
             if (workChat) actions.onOpen(workChat);

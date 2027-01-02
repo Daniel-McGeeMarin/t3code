@@ -9,6 +9,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts/baseSchemas";
+import { AuthEnvironmentMaintainScope } from "@t3tools/contracts/auth";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   OrchestratorMcpFailure,
@@ -27,6 +28,7 @@ import { ProjectTrackedFolders } from "@t3tools/contracts/project";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Console from "effect/Console";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -42,10 +44,22 @@ import * as Argument from "effect/cli/Argument";
 import * as Command from "effect/cli/Command";
 import * as Flag from "effect/cli/Flag";
 import * as GlobalFlag from "effect/cli/GlobalFlag";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
+import type { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
 import { mcpToolSession, type McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
 import { isNativeMaintenanceCommand } from "../orchestration-v2/CommandPolicy.ts";
+import {
+  ARCHIVE_STALE_THREADS_PATH,
+  type ArchiveStaleThreadsInput,
+  DEFAULT_STALE_THREAD_THRESHOLDS,
+  STALE_ARCHIVE_REQUEST_LIMIT,
+  StaleThreadArchivalReport,
+} from "../orchestration-v2/staleThreadArchivalSchema.ts";
 import { expandHomePath } from "../os-jank.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
@@ -273,17 +287,13 @@ export const ThreadToolSessionConnector = Context.Reference<typeof mcpToolSessio
   },
 );
 
-/**
- * Signs in as a short-lived MCP client of the running server, the same way an
- * outside agent does, and revokes that session when the command ends.
- */
-export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function* <A, E, R>(
-  flags: {
-    readonly baseDir: Option.Option<string>;
-    readonly json: boolean;
-    readonly clientLabel?: string;
-  },
-  run: (tools: ThreadTools) => Effect.Effect<A, E, R>,
+/** Runs `use` with the running server's origin and the means to sign in to it. */
+const withRunningServer = Effect.fn("cli.thread.withRunningServer")(function* <A, E, R>(
+  flags: { readonly baseDir: Option.Option<string>; readonly json: boolean },
+  use: (server: {
+    readonly origin: string;
+    readonly environmentAuth: EnvironmentAuth["Service"];
+  }) => Effect.Effect<A, E, R>,
 ) {
   const logLevel = yield* GlobalFlag.LogLevel;
   const config = yield* resolveCliAuthConfig(flags, logLevel, { quietLogs: flags.json });
@@ -296,37 +306,55 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
   }
   const origin = runtimeState.value.origin;
   // Loads the database code, which help and a stopped server never need.
-  const EnvironmentAuth = yield* Effect.promise(() => import("../auth/EnvironmentAuth.ts"));
-  return yield* Effect.gen(function* () {
-    const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
-    const issued = yield* Effect.acquireRelease(
-      environmentAuth.issueMcpClientSession({
-        label: flags.clientLabel ?? "t3 thread cli",
-        // The CLI runs as the machine's owner. New threads still start at
-        // the project's default mode, never at this ceiling by default.
-        access: "full-access",
-        peerLink: false,
-        client: { deviceType: "bot" },
-      }),
-      (session) =>
-        environmentAuth.revokeSession(session.sessionId).pipe(Effect.ignore({ log: true })),
-    );
-    const connectSession = yield* ThreadToolSessionConnector;
-    const session = yield* connectSession({
-      endpoint: new URL("/mcp", origin).href,
-      authorization: `Bearer ${issued.token}`,
-      clientName: "t3-thread-cli",
-    }).pipe(Effect.mapError((cause) => new ThreadServerUnreachableError({ origin, cause })));
-    return yield* run(makeThreadTools(session, origin));
-  }).pipe(
+  const Auth = yield* Effect.promise(() => import("../auth/EnvironmentAuth.ts"));
+  return yield* Auth.EnvironmentAuth.pipe(
+    Effect.flatMap((environmentAuth) => use({ origin, environmentAuth })),
     Effect.scoped,
     Effect.provideService(References.MinimumLogLevel, minimumLogLevel),
     Effect.provide(
-      EnvironmentAuth.layerRuntime.pipe(
+      Auth.layerRuntime.pipe(
         Layer.provide(ServerConfig.layer(config)),
         Layer.provide(Layer.succeed(References.MinimumLogLevel, minimumLogLevel)),
       ),
     ),
+  );
+});
+
+/**
+ * Signs in as a short-lived MCP client of the running server, the same way an
+ * outside agent does, and revokes that session when the command ends.
+ */
+export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function* <A, E, R>(
+  flags: {
+    readonly baseDir: Option.Option<string>;
+    readonly json: boolean;
+    readonly clientLabel?: string;
+  },
+  run: (tools: ThreadTools) => Effect.Effect<A, E, R>,
+) {
+  return yield* withRunningServer(
+    flags,
+    Effect.fnUntraced(function* ({ origin, environmentAuth }) {
+      const issued = yield* Effect.acquireRelease(
+        environmentAuth.issueMcpClientSession({
+          label: flags.clientLabel ?? "t3 thread cli",
+          // The CLI runs as the machine's owner. New threads still start at
+          // the project's default mode, never at this ceiling by default.
+          access: "full-access",
+          peerLink: false,
+          client: { deviceType: "bot" },
+        }),
+        (session) =>
+          environmentAuth.revokeSession(session.sessionId).pipe(Effect.ignore({ log: true })),
+      );
+      const connectSession = yield* ThreadToolSessionConnector;
+      const session = yield* connectSession({
+        endpoint: new URL("/mcp", origin).href,
+        authorization: `Bearer ${issued.token}`,
+        clientName: "t3-thread-cli",
+      }).pipe(Effect.mapError((cause) => new ThreadServerUnreachableError({ origin, cause })));
+      return yield* run(makeThreadTools(session, origin));
+    }),
   );
 });
 
@@ -1561,6 +1589,184 @@ const makeSettlementCommand = (action: "settle" | "unsettle") =>
     ),
   );
 
+const olderThanFlag = (name: string, days: number | null, what: string) =>
+  Flag.Int(name).pipe(
+    Flag.withSchema(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3650 }))),
+    Flag.withDescription(`Archive ${what} idle for this many days. 0 leaves them alone.`),
+    Flag.withDefault(days ?? 0),
+    Flag.map((value) => (value === 0 ? null : value)),
+  );
+
+const ArchiveRefusal = Schema.Struct({ error: Schema.String });
+
+const requestStaleArchive = Effect.fn("cli.thread.requestStaleArchive")(function* (
+  server: { readonly origin: string; readonly token: string },
+  input: ArchiveStaleThreadsInput,
+) {
+  const { origin } = server;
+  const unreachable = (cause: unknown) => new ThreadServerUnreachableError({ origin, cause });
+  const response = yield* HttpClientRequest.post(
+    new URL(ARCHIVE_STALE_THREADS_PATH, origin).href,
+  ).pipe(
+    HttpClientRequest.bearerToken(server.token),
+    HttpClientRequest.bodyJsonUnsafe(input),
+    HttpClient.execute,
+    Effect.mapError(unreachable),
+  );
+  if (response.status !== 200) {
+    const refusal = yield* HttpClientResponse.schemaBodyJson(ArchiveRefusal)(response).pipe(
+      Effect.option,
+    );
+    return yield* new ThreadUsageError({
+      detail: Option.match(refusal, {
+        onNone: () =>
+          `The server answered with status ${response.status}. Update T3 Code to match this CLI, then retry.`,
+        onSome: ({ error }) => error,
+      }),
+    });
+  }
+  return yield* HttpClientResponse.schemaBodyJson(StaleThreadArchivalReport)(response).pipe(
+    Effect.mapError(unreachable),
+  );
+});
+
+const formatStaleArchiveReport = (report: StaleThreadArchivalReport) => {
+  const { breakdownByCategory: eligible, preservedByReason: kept } = report;
+  const table = (rows: ReadonlyArray<readonly [string, number]>) =>
+    rows.map(([label, count]) => `  ${label.padEnd(30)}${String(count).padStart(7)}`);
+  return [
+    report.dryRun ? "Dry run: nothing was archived." : "Archived stale threads.",
+    "",
+    ...table([
+      ["Scanned", report.scannedCount],
+      ["Eligible", report.eligibleCount],
+      ["  Settled", eligible.settledNormal],
+      ["  Settled subagents", eligible.settledChild],
+      ["  Factory turns", eligible.factoryTurn],
+      ["  Idle, not settled", eligible.activeIdle],
+      ["Kept although old", report.skippedProtectedCount],
+      ["  Running or queued", kept.running],
+      ["  Waiting on something", kept.waiting],
+      ["  Pinned, tagged or scheduled", kept.marked],
+      ["  Needed by Factory", kept.factory],
+      ["  Open pull request", kept.openPullRequest],
+      ["  Related thread is kept", kept.lineage],
+      ["Kept as recent", kept.recent],
+      ["Kept by a 0-day flag", kept.categoryOff],
+      ...(report.dryRun
+        ? []
+        : ([
+            ["Archived", report.archivedCount],
+            ["Changed or failed, kept", report.failedCount],
+          ] as const)),
+    ]),
+    ...(report.factoryProtectionComplete
+      ? []
+      : ["", "Factory did not answer in full, so the remaining threads were kept."]),
+    ...(report.dryRun && report.sampleEligible.length > 0
+      ? [
+          "",
+          "Oldest eligible threads:",
+          ...report.sampleEligible.map(
+            (thread) =>
+              `  ${thread.updatedAt.slice(0, 10)}  ${thread.category.padEnd(13)}  ${thread.threadId}  ${graphemePrefix(thread.title, TITLE_MAX_CHARS)}`,
+          ),
+        ]
+      : []),
+    ...(report.dryRun && report.eligibleCount > 0
+      ? ["", "Add --apply to archive them. Archived threads can be unarchived."]
+      : []),
+  ].join("\n");
+};
+
+const threadArchiveStaleCommand = Command.make("archive-stale", {
+  ...projectLocationFlags,
+  apply: Flag.Boolean("apply").pipe(
+    Flag.withDescription("Archive the threads. Without it, only report what would be archived."),
+    Flag.withDefault(false),
+  ),
+  dryRun: Flag.Boolean("dry-run").pipe(
+    Flag.withDescription("Only report what would be archived. This is the default."),
+    Flag.withDefault(false),
+  ),
+  settledOlderThanDays: olderThanFlag(
+    "settled-days",
+    DEFAULT_STALE_THREAD_THRESHOLDS.settledOlderThanDays,
+    "settled threads",
+  ),
+  factoryTurnOlderThanDays: olderThanFlag(
+    "factory-turn-days",
+    DEFAULT_STALE_THREAD_THRESHOLDS.factoryTurnOlderThanDays,
+    "finished Factory threads",
+  ),
+  activeOlderThanDays: olderThanFlag(
+    "active-days",
+    DEFAULT_STALE_THREAD_THRESHOLDS.activeOlderThanDays,
+    "threads that were never settled and sat",
+  ),
+  limit: Flag.Int("limit").pipe(
+    Flag.withSchema(Schema.Int.check(Schema.isGreaterThan(0))),
+    Flag.withDescription("Archive at most this many threads."),
+    Flag.optional,
+  ),
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription(
+    "Archive threads nobody is using. Keeps running, waiting, pinned, tagged, snoozed and Factory work, and threads with an open pull request.",
+  ),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      if (flags.apply && flags.dryRun)
+        return yield* new ThreadUsageError({ detail: "Pass either --apply or --dry-run." });
+      const report = yield* withRunningServer(
+        flags,
+        Effect.fnUntraced(function* ({ origin, environmentAuth }) {
+          const { token } = yield* Effect.acquireRelease(
+            environmentAuth.issueSession({
+              scopes: [AuthEnvironmentMaintainScope],
+              subject: "cli",
+              label: "t3 thread archive-stale",
+              ttl: Duration.hours(2),
+            }),
+            ({ sessionId }) =>
+              environmentAuth.revokeSession(sessionId).pipe(Effect.ignore({ log: true })),
+          );
+          const { settledOlderThanDays, factoryTurnOlderThanDays, activeOlderThanDays } = flags;
+          const input = {
+            dryRun: !flags.apply,
+            settledOlderThanDays,
+            factoryTurnOlderThanDays,
+            activeOlderThanDays,
+          };
+          const limit = Option.getOrElse(flags.limit, () => Infinity);
+          // The first request counts everything; later ones see what the earlier ones left.
+          let total: StaleThreadArchivalReport | undefined;
+          for (;;) {
+            const archived = total?.archivedCount ?? 0;
+            const requestLimit = Math.min(limit - archived, STALE_ARCHIVE_REQUEST_LIMIT);
+            const next = yield* requestStaleArchive(
+              { origin, token },
+              { ...input, limit: requestLimit },
+            );
+            total = {
+              ...(total ?? next),
+              archivedCount: archived + next.archivedCount,
+              failedCount: next.failedCount,
+              factoryProtectionComplete:
+                (total?.factoryProtectionComplete ?? true) && next.factoryProtectionComplete,
+            };
+            if (input.dryRun || next.archivedCount < requestLimit || total.archivedCount >= limit)
+              return total;
+            if (!flags.json)
+              yield* Console.log(`Archived ${total.archivedCount} of ${total.eligibleCount}...`);
+          }
+        }),
+      );
+      yield* flags.json ? printJson(report) : Console.log(formatStaleArchiveReport(report));
+    }).pipe(Effect.provide(FetchHttpClient.layer), reportThreadErrors),
+  ),
+);
+
 export const threadCommand = Command.make("thread").pipe(
   Command.withDescription("Start, message, and read threads on the running server."),
   Command.withSubcommands([
@@ -1571,5 +1777,6 @@ export const threadCommand = Command.make("thread").pipe(
     threadConfigureCommand,
     makeSettlementCommand("settle"),
     makeSettlementCommand("unsettle"),
+    threadArchiveStaleCommand,
   ]),
 );

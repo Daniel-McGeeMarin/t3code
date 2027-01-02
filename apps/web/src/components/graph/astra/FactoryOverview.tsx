@@ -12,6 +12,7 @@ import { overviewReport } from "@t3tools/client-runtime/state/factory-overview";
 import { focusTime } from "@t3tools/client-runtime/state/focus";
 import {
   landmark,
+  mergeTaskDetail,
   needsTaskDetail,
   phaseLabel,
   type Task,
@@ -472,8 +473,9 @@ function LiveTask({
       : null,
   );
   const full = detail.data?.node;
-  const task: Task = full?.turns?.length ? { ...listed, turns: full.turns } : listed;
-  const acceptance = (full ?? listed).acceptance?.trim();
+  const merged = full ? mergeTaskDetail(listed, full) : listed;
+  const task: Task = merged.turns ? { ...listed, turns: merged.turns } : listed;
+  const acceptance = merged.acceptance?.trim();
   const { headline, detail: asked } = taskProgress(task, blockers.length);
   const pr = deliveryPrLink(task);
   const links = taskNeighbors(task, (id) => index.tasks.get(id), blockers);

@@ -1,6 +1,10 @@
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { it, expect } from "@effect/vitest";
-import { AuthOrchestrationReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import {
+  AuthEnvironmentMaintainScope,
+  AuthOrchestrationReadScope,
+  AuthOrchestrationOperateScope,
+} from "@t3tools/contracts/auth";
 import { CommandId, MessageId, ThreadId, ProjectId, RunId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
@@ -35,7 +39,6 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
-import { AgentAwarenessRelay } from "../relay/AgentAwarenessRelay.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import { layerEnvironmentAuth } from "../peer/PeerLinks.testkit.ts";
 import * as Workflows from "../workflows/Workflows.ts";
@@ -47,17 +50,27 @@ import * as DateTime from "effect/DateTime";
 import * as TestClock from "effect/testing/TestClock";
 import { makeRun, runEvent } from "../../testkit/PersistenceFixtures.ts";
 import * as Stream from "effect/Stream";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as ThreadStages from "./ThreadStages.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import { layerWithRegistry } from "../../testkit/ProviderReplayHarness.ts";
+import { makeScheduledTaskServiceLayer } from "../../testkit/ScheduledTaskHarness.ts";
 import {
   makeCapturingCodexAdapter,
   type CapturedTurn,
 } from "../../testkit/CapturingCodexAdapter.ts";
 import { layerFromAdapters } from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import {
+  ARCHIVE_STALE_THREADS_PATH,
+  DEFAULT_STALE_THREAD_THRESHOLDS,
+  StaleThreadArchivalReport,
+} from "../orchestration-v2/staleThreadArchivalSchema.ts";
+import * as AgentAwarenessRelay from "../relay/AgentAwarenessRelay.ts";
+import * as EnvironmentKeys from "../cloud/environmentKeys.ts";
 import * as Queries from "./FactoryQueries.ts";
 
 const isRecall = Schema.is(FactoryRecall);
+const isArchivalReport = Schema.is(StaleThreadArchivalReport);
 const message = (
   id: string,
   text: string,
@@ -359,16 +372,32 @@ it.effect(
     }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
 
+// The real relay of a server with no T3 Connect link, which publishes nothing.
+const unlinkedRelayLayer = Layer.effect(
+  AgentAwarenessRelay.AgentAwarenessRelay,
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService;
+    return yield* AgentAwarenessRelay.makeWithSource({
+      threads,
+      projects: {
+        snapshot: Effect.succeed({ projects: [], updatedAt: time }),
+        getById: () => Effect.succeedNone,
+      },
+    });
+  }),
+).pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      threadManagementLayer,
+      Sqlite.layerMemory,
+      FetchHttpClient.layer,
+      EnvironmentKeys.layer.pipe(Layer.provideMerge(layerEnvironmentAuth("factory-relay-"))),
+    ),
+  ),
+);
 const layer = Layer.mergeAll(
   threadManagementLayer,
-  Layer.succeed(AgentAwarenessRelay, {
-    publishThread: () => Effect.void,
-    drain: Effect.void,
-    forgetLink: Effect.void,
-    requestCatchUp: () => Effect.void,
-    start: () => Effect.void,
-    syncFocus: () => Effect.void,
-  }),
+  unlinkedRelayLayer,
   Sqlite.layerMemory,
   Layer.succeed(Workflows.Workflows, Workflows.disabled),
   threadLaunchLayer(() => Effect.die("No launch expected")),
@@ -404,6 +433,45 @@ const layer = Layer.mergeAll(
       }),
   }),
   layerEnvironmentAuth("factory-routes-"),
+);
+it.effect("archives stale threads only for the maintain scope and an explicit dryRun", () =>
+  Effect.gen(function* () {
+    const authService = yield* EnvironmentAuth.EnvironmentAuth;
+    const route = yield* HttpRouter.toHttpEffect(ServerHttp.layerFactoryRoutes);
+    const call = (body: unknown, token?: string) =>
+      route.pipe(
+        Effect.provideService(
+          HttpServerRequest.HttpServerRequest,
+          HttpServerRequest.fromWeb(
+            new Request("https://test.example" + ARCHIVE_STALE_THREADS_PATH, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                ...(token === undefined ? {} : { authorization: "Bearer " + token }),
+              },
+              body: JSON.stringify(body),
+            }),
+          ),
+        ),
+        Effect.map((response) => HttpServerResponse.toWeb(response)),
+      );
+    const input = { ...DEFAULT_STALE_THREAD_THRESHOLDS, dryRun: true };
+    const agent = yield* authService.issueMcpClientSession({
+      label: "agent",
+      access: "full-access",
+      peerLink: false,
+      client: { deviceType: "bot" },
+    });
+    const operator = yield* authService.issueSession({ scopes: [AuthOrchestrationOperateScope] });
+    const owner = yield* authService.issueSession({ scopes: [AuthEnvironmentMaintainScope] });
+    expect((yield* call(input)).status).toBe(401);
+    expect((yield* call(input, agent.token)).status).toBe(401);
+    expect((yield* call(input, operator.token)).status).toBe(403);
+    expect((yield* call(DEFAULT_STALE_THREAD_THRESHOLDS, owner.token)).status).toBe(400);
+    const response = yield* call(input, owner.token);
+    expect(response.status).toBe(200);
+    expect(isArchivalReport(yield* Effect.promise(() => response.json()))).toBe(true);
+  }).pipe(Effect.provide(Layer.merge(makeScheduledTaskServiceLayer(), layer))),
 );
 it.effect(
   "factory routes apply read and operate scopes, validate actions and return typed JSON",
@@ -544,7 +612,7 @@ it.effect(
       expect(item.kind).toBe("needs_human");
       expect((yield* call("ops-action", action, "operate")).status).toBe(200);
       expect((yield* call("ops-action", action, "operate")).status).toBe(409);
-    }).pipe(Effect.provide(layer)),
+    }).pipe(Effect.provide(Layer.merge(makeScheduledTaskServiceLayer(), layer))),
 );
 
 it.effect(

@@ -30,7 +30,32 @@ const { Native, copy, digestQuery, openLink, query } = vi.hoisted(() => ({
   query: { current: {} as object },
 }));
 
-vi.mock("react-native", () => ({ Pressable: Native, ScrollView: Native, View: Native }));
+vi.mock("react-native", () => ({
+  Platform: { OS: "android" },
+  Pressable: Native,
+  ScrollView: Native,
+  View: Native,
+}));
+vi.mock("@legendapp/list/react-native", () => ({
+  LegendList: <T,>(props: {
+    data: readonly T[];
+    keyExtractor: (item: T) => string;
+    renderItem: (info: { item: T }) => ReactNode;
+    ListHeaderComponent?: ReactNode;
+    ListEmptyComponent?: ReactNode;
+    ListFooterComponent?: ReactNode;
+  }) => (
+    <div>
+      {props.ListHeaderComponent}
+      {props.data.length ? null : props.ListEmptyComponent}
+      {props.data.map((item) => (
+        <div key={props.keyExtractor(item)}>{props.renderItem({ item })}</div>
+      ))}
+      {props.ListFooterComponent}
+    </div>
+  ),
+}));
+vi.mock("../../native/NativeScrollViewMarker", () => ({ NativeScrollView: Native }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
@@ -232,6 +257,15 @@ it("answers a mess that still waits in place of its row", () => {
   render({ renderOpenMess: (mess) => <p>{`Decide: ${mess.title}`}</p> });
   expect(container.textContent).toContain("Decide: Nightly export");
   expect(button("Open chat for Nightly export")).toBeUndefined();
+  unmount();
+
+  // An emergency or a rollback has nothing to answer here, even while its task waits.
+  query.current = {
+    data: { ...digest, messesAndAlerts: [{ ...digest.messesAndAlerts[0]!, kind: "emergency" }] },
+  };
+  render({ renderOpenMess: (mess) => <p>{`Decide: ${mess.title}`}</p> });
+  expect(container.textContent).not.toContain("Decide:");
+  expect(button("Open chat for Nightly export")).toBeDefined();
 });
 
 it("shows and copies the plain text, and asks for the window picked", async () => {

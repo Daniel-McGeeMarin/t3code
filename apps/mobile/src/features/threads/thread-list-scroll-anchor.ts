@@ -19,10 +19,22 @@ export function isSimpleActiveInsertion<ItemT extends ScrollAnchorItem>(
   prev: ReadonlyArray<ItemT>,
   next: ReadonlyArray<ItemT>,
 ): boolean {
-  if (prev.length === 0 || next.length <= prev.length) return false;
+  if (prev.length === 0) return false;
+  const isUnpinnedActiveRow = (item: ItemT) =>
+    item.type === "list-thread" &&
+    (item.item.variant === "card" || item.item.variant === "folder") &&
+    !item.item.pinned &&
+    !item.item.snoozed;
   let i = 0;
   let seenShelf = false;
+  let inserted = 0;
   for (const item of next) {
+    // When Active is windowed, new rows at the top push tail rows into `list-active-more`.
+    if (!seenShelf && item.type === "list-active-more") {
+      while (i < prev.length && prev[i]!.key !== item.key && isUnpinnedActiveRow(prev[i]!)) {
+        i++;
+      }
+    }
     const old = prev[i];
     if (old?.key === item.key) {
       if (old.type !== item.type) return false;
@@ -50,6 +62,13 @@ export function isSimpleActiveInsertion<ItemT extends ScrollAnchorItem>(
         return false;
       }
       if (
+        old.type === "list-active-more" &&
+        item.type === "list-active-more" &&
+        item.hiddenCount < old.hiddenCount
+      ) {
+        return false;
+      }
+      if (
         old.type === "list-group" &&
         item.type === "list-group" &&
         old.heading.collapsed !== item.heading.collapsed
@@ -67,17 +86,19 @@ export function isSimpleActiveInsertion<ItemT extends ScrollAnchorItem>(
         seenShelf = true;
       }
       i++;
-    } else if (
-      seenShelf ||
-      item.type !== "list-thread" ||
-      (item.item.variant !== "card" && item.item.variant !== "folder") ||
-      item.item.pinned ||
-      item.item.snoozed
-    ) {
+    } else if (!seenShelf && item.type === "list-active-more") {
+      // The window just crossed the active limit for the first time, folding trailing rows in.
+      while (i < prev.length && isUnpinnedActiveRow(prev[i]!)) {
+        i++;
+      }
+      seenShelf = true;
+    } else if (seenShelf || !isUnpinnedActiveRow(item)) {
       return false;
+    } else {
+      inserted++;
     }
   }
-  return i === prev.length;
+  return inserted > 0 && i === prev.length;
 }
 
 /**

@@ -99,6 +99,13 @@ vi.mock("../../components/ui/Sheet", () => ({
   Sheet: ({ children }: { children?: ReactNode }) => children,
 }));
 vi.mock("../../lib/openExternalUrl", () => ({ tryOpenWebLink: openLink }));
+vi.mock("../../state/threadPrefetch", () => ({
+  cancelThreadIntentPrefetch: vi.fn(),
+  prefetchThread: vi.fn(),
+  scheduleThreadIntentPrefetch: vi.fn(),
+  warmFactoryTask: vi.fn(),
+  warmWarRoom: vi.fn(),
+}));
 vi.mock("../../state/focus", async () => {
   const Atom = await import("effect/reactivity/Atom");
   return {
@@ -137,6 +144,7 @@ vi.mock("./useFactoryRoster", () => ({
     remove: vi.fn(),
   }),
 }));
+vi.mock("./TaskMarkdown", () => ({ TaskMarkdown: ({ text }: { text: string }) => text }));
 vi.mock("./useOpenLinkedThread", () => ({ useOpenLinkedThread: () => openThread }));
 vi.mock("./use-visible-second-clock", () => ({
   useVisibleSecondClock: () => Date.parse("2026-12-20T12:14:00.000Z"),
@@ -497,7 +505,9 @@ it("names the work chat of each turn, and tells a new chat from a revived one", 
     submit,
     {
       state: "sleeping",
-      turns: [1, 2, 3].map((seq) => turn(`t${seq}`, seq, { threadId: "chat-a" })),
+      turns: [1, 2, 3].map((seq) =>
+        turn(`t${seq}`, seq, { threadId: "chat-a", threadBookmarkMsgId: `message-${seq}` }),
+      ),
     },
     "chat-a",
   );
@@ -523,6 +533,14 @@ it("names the work chat of each turn, and tells a new chat from a revived one", 
       /Chat 1PlanTurn 1 · Chat 1 · Handed offPlanTurn 2 · Chat 1 · Handed offPlanThis chatHanded offTurn 3 · Chat 1/,
     );
     expect(text(stayed.container)).not.toMatch(/New chat|Revived/);
+
+    // Opening an earlier turn of the same chat keeps that turn marked, not the chat's last one.
+    await act(async () =>
+      [...stayed.container.querySelectorAll("button")]
+        .find((candidate) => candidate.getAttribute("aria-label")?.includes("Turn 1,"))!
+        .click(),
+    );
+    expect(text(stayed.container)).toMatch(/PlanTurn 1 · This chatPlanTurn 2/);
   } finally {
     for (const { root } of [moved, stayed]) act(() => root.unmount());
     vi.unstubAllGlobals();
@@ -572,11 +590,13 @@ it("leads a review or an earlier turn's chat to the latest work, and stays quiet
     );
   try {
     await show("chat-check");
-    expect(container.textContent).toContain("Review thread · Turn 3");
+    expect(container.textContent).toContain("Viewing a read-only review thread");
+    expect(container.textContent).toContain("Turn 3");
     await act(async () => button(container, "Latest work chat").click());
     expect(openThread).toHaveBeenLastCalledWith({ environmentId, threadId: "chat-build" });
     await show("chat-plan");
-    expect(container.textContent).toContain("Earlier turn · Turn 1");
+    expect(container.textContent).toContain("Viewing an earlier work thread");
+    expect(container.textContent).toContain("Turn 1");
     await show("chat-build");
     expect(container.textContent).toBe("");
   } finally {
@@ -640,6 +660,7 @@ it("keeps the sheet open after a quick action, and leads a linked task into Fact
   graph.current = {
     environmentId: "environment",
     primaryOwner: "sam",
+    sources: { checkin: { status: "fresh" } },
     nodes: [
       listed("task-101", { state: "running", unlocksIds: ["task-102"] }),
       listed("task-102", { title: "Announce the webhook change", blockedBy: ["task-101"] }),

@@ -79,6 +79,70 @@ export function readIncidentFeed(
   return result._tag === "Failure" || status !== "live" ? "unavailable" : "loading";
 }
 
+/**
+ * Carries the clock anchors of the last read over to the next one. A server can answer a poll from
+ * its cache, with the same `serverTime` and a later receipt; anchoring to that receipt would turn
+ * every running clock back. Returns `previous` itself when no answer or status changed.
+ */
+export function reconcileIncidentFeeds(
+  previous: readonly IncidentFeedEntry[],
+  next: readonly IncidentFeedEntry[],
+): readonly IncidentFeedEntry[] {
+  const anchored = next.map((entry) => {
+    let fetchedAtMs = entry.fetchedAtMs;
+    for (const before of previous)
+      if (
+        before.environmentId === entry.environmentId &&
+        before.feed.serverTime === entry.feed.serverTime
+      )
+        fetchedAtMs = Math.min(fetchedAtMs, before.fetchedAtMs);
+    return fetchedAtMs === entry.fetchedAtMs ? entry : { ...entry, fetchedAtMs };
+  });
+  return sameIncidentFeeds(previous, anchored) ? previous : anchored;
+}
+
+function sameIncidentFeeds(
+  a: readonly IncidentFeedEntry[],
+  b: readonly IncidentFeedEntry[],
+): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (entry, i) =>
+        entry.environmentId === b[i]?.environmentId &&
+        entry.status === b[i]?.status &&
+        entry.feed === b[i]?.feed,
+    )
+  );
+}
+
+const sameValue = (a: unknown, b: unknown) =>
+  Object.is(a, b) ||
+  (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]));
+
+/** Whether two reads of a client's incident room show the same feeds and the same gaps. */
+export function sameIncidentRoom<R extends { readonly feeds: readonly IncidentFeedEntry[] }>(
+  a: R,
+  b: R,
+): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof R>;
+  for (const key of keys) if (key !== "feeds" && !sameValue(a[key], b[key])) return false;
+  return sameIncidentFeeds(a.feeds, b.feeds);
+}
+
+/**
+ * The room a feed atom publishes. A poll toggles its waiting flag twice, so this returns
+ * `previous` unless a new answer, status or gap came in, and keeps the clock anchors steady.
+ */
+export function reconcileIncidentRoom<R extends { readonly feeds: readonly IncidentFeedEntry[] }>(
+  previous: R | null | undefined,
+  next: R,
+): R {
+  if (!previous) return next;
+  const room = { ...next, feeds: reconcileIncidentFeeds(previous.feeds, next.feeds) };
+  return sameIncidentRoom(previous, room) ? previous : room;
+}
+
 /** Projects local wall-clock time onto the server's clock so browser skew cancels out. */
 export function incidentServerNow({ serverTime, fetchedAtMs }: IncidentClock, nowMs: number) {
   const serverMs = Date.parse(serverTime);
@@ -114,27 +178,34 @@ const alarmUrgencyRank: Record<FactoryAlarmState, number> = {
   cancelled: 3,
 };
 
+/** Above zero when `a` is the better copy of an incident: live, then newer generation, then newer answer. */
+function compareIncidentCopies(a: LocatedUnifiedIncident, b: LocatedUnifiedIncident): number {
+  return (
+    Number(b.stale) - Number(a.stale) ||
+    a.incident.generation - b.incident.generation ||
+    (Date.parse(a.serverTime) || 0) - (Date.parse(b.serverTime) || 0)
+  );
+}
+
 /**
- * Merges unified incident feeds across connected servers (live feeds win over stale),
- * deduplicating by incident ID and sorting active/loudest incidents ahead of recent recovered ones.
+ * Merges unified incident feeds across connected servers, keeping the best copy of each incident
+ * and sorting active/loudest incidents ahead of recent recovered ones.
  */
 export function selectUnifiedIncidents(
   feeds: readonly IncidentServerFeed[],
 ): readonly LocatedUnifiedIncident[] {
-  const ordered = [...feeds].sort(
-    (a, b) => Number(b.status === "live") - Number(a.status === "live"),
-  );
   const byId = new Map<string, LocatedUnifiedIncident>();
-  for (const { environmentId, status, feed } of ordered) {
+  for (const { environmentId, status, feed } of feeds) {
     for (const incident of feed.incidents) {
-      if (byId.has(incident.id)) continue;
-      byId.set(incident.id, {
+      const copy = {
         environmentId,
         incident,
         production: feed.production,
         serverTime: feed.serverTime,
         stale: status !== "live",
-      });
+      };
+      const held = byId.get(incident.id);
+      if (!held || compareIncidentCopies(copy, held) > 0) byId.set(incident.id, copy);
     }
   }
   return [...byId.values()].sort((a, b) => {
@@ -198,6 +269,65 @@ export function findUnifiedIncident(
     }
     return false;
   });
+}
+
+export interface UnifiedIncidentRequest {
+  /** The incidents the recent feeds list, from `selectUnifiedIncidents`. */
+  readonly items: readonly LocatedUnifiedIncident[];
+  /** The incident, task or chat task a link asked for. */
+  readonly requestedId?: string | null | undefined;
+  /** The pager's own id for the same incident, when the link carried a pager generation. */
+  readonly aliasId?: string | null | undefined;
+}
+
+const findRequested = (
+  items: readonly LocatedUnifiedIncident[],
+  { requestedId, aliasId }: Omit<UnifiedIncidentRequest, "items">,
+) =>
+  findUnifiedIncident(items, requestedId ?? undefined) ??
+  findUnifiedIncident(items, aliasId ?? undefined);
+
+/** The id to look up on its own because the recent feeds do not list it, or null. */
+export function unifiedIncidentLookupId(request: UnifiedIncidentRequest): string | null {
+  if (!request.requestedId || findRequested(request.items, request)) return null;
+  return request.aliasId || request.requestedId;
+}
+
+export interface UnifiedIncidentSelection {
+  /** The requested incident, or the loudest open one when none was requested. */
+  readonly selected: LocatedUnifiedIncident | undefined;
+  /** An incident was requested, every read has answered, and none of them has it. */
+  readonly missing: boolean;
+  /** Nothing is selected, and a server without a feed might still hold it. */
+  readonly hasUncoveredGap: boolean;
+}
+
+/** Resolves a link to an incident the same way on every client: by id, by pager alias, or merged. */
+export function resolveUnifiedIncidentSelection({
+  items,
+  lookupItems = [],
+  loading = false,
+  uncovered = false,
+  ...request
+}: UnifiedIncidentRequest & {
+  /** What the server answered for `unifiedIncidentLookupId`. */
+  readonly lookupItems?: readonly LocatedUnifiedIncident[] | undefined;
+  /** A feed or the lookup has not answered yet. */
+  readonly loading?: boolean | undefined;
+  /** A connected Factory gave no feed. */
+  readonly uncovered?: boolean | undefined;
+}): UnifiedIncidentSelection {
+  const selected = request.requestedId
+    ? (findRequested(items, request) ??
+      findRequested(lookupItems, request) ??
+      // A merged incident comes back under the id of the one that absorbed it.
+      lookupItems[0])
+    : items.find(({ incident }) => incident.status !== "recovered");
+  return {
+    selected,
+    missing: !!request.requestedId && !selected && !loading,
+    hasUncoveredGap: !selected && uncovered,
+  };
 }
 
 export interface IncidentDowntimeMetrics {

@@ -10,7 +10,12 @@ import {
   type FleetIncident,
   type WorkChatTask,
 } from "@t3tools/client-runtime/state/factory-board";
-import { orderServersForSharedTasks, type FocusServer } from "@t3tools/client-runtime/state/focus";
+import {
+  createFactoryTasksAtom,
+  orderServersForSharedTasks,
+  type FactoryTaskEntry,
+  type FocusServer,
+} from "@t3tools/client-runtime/state/focus";
 import {
   dependencyWaitLabel,
   graphResumeInput,
@@ -27,6 +32,9 @@ import {
 } from "@t3tools/contracts/factory";
 import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { type ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 export type FactoryRun = Pick<FactoryTaskSnapshot, "id" | "title"> &
   Partial<Omit<FactoryTaskSnapshot, "revision" | "priority">> &
@@ -40,8 +48,14 @@ export function nodeRun(node: FactoryGraphNode): FactoryRun | null {
     const task = node.factoryTask;
     // The chat linked to the node stands in when no turn names one.
     const { threadId, environmentId, execution } = node;
+    // A fetched detail joins its full history to the node. The nested summary can lag behind it.
+    const turns =
+      node.turns?.length && node.turns.length >= (task.turns?.length ?? 0)
+        ? node.turns
+        : task.turns;
     return {
       ...task,
+      ...(turns && { turns }),
       brief: task.brief || node.description || node.starterPrompt,
       threadId,
       environmentId,
@@ -152,19 +166,63 @@ export function incidentRun(
   };
 }
 
-/** Index the shared board once. The open page also includes unstarted and finished tasks. */
-export function factoryRuns(servers: readonly FocusServer[], page: FactoryGraphResponse | null) {
+interface FactoryTaskIndex {
+  readonly byId: ReadonlyMap<string, FactoryTaskEntry>;
+}
+
+/** The shared index over fixed inputs, for callers that hold a page instead of its atom. */
+function readTaskIndex(
+  servers: readonly FocusServer[],
+  page: FactoryGraphResponse | null,
+): FactoryTaskIndex {
+  const registry = AtomRegistry.make();
+  const graph = Atom.make(
+    page ? AsyncResult.success(page) : AsyncResult.initial<FactoryGraphResponse>(),
+  );
+  const index = registry.get(
+    createFactoryTasksAtom(
+      { servers: Atom.make(servers), graph: () => graph },
+      Atom.make(page?.environmentId ?? null),
+    ),
+  );
+  registry.dispose();
+  return index;
+}
+
+/** A task as this app draws it, with what only its page has. Null when it is not Factory work. */
+function locateRun(
+  { environmentId, task }: FactoryTaskEntry,
+  node: FactoryGraphNode | undefined,
+): LocatedRun | null {
+  const full = node ? nodeRun(node) : null;
+  if (node && task === (node.factoryTask ?? node)) return full && { environmentId, task: full };
+  const turns = (full?.turns?.length ?? 0) > (task.turns?.length ?? 0) ? full?.turns : undefined;
+  // A summary can omit delivery that the full page has, even while its status is fresher. A
+  // summary that says `delivery: null` is an answer, so it stays.
+  const delivery = task.delivery === undefined ? full?.delivery : undefined;
+  return {
+    environmentId,
+    task: { ...task, ...(turns && { turns }), ...(delivery && { delivery }) },
+  };
+}
+
+/**
+ * Finds the task behind each chat. `index` decides which copy of a task is current, so this only
+ * adds the links. The open page also includes unstarted and finished tasks.
+ */
+export function factoryRuns(
+  servers: readonly FocusServer[],
+  page: FactoryGraphResponse | null,
+  index: FactoryTaskIndex = readTaskIndex(servers, page),
+) {
   const tasks = new Map<string, LocatedRun>();
   const threads = new Map<string, LocatedRun>();
   const indexThread = (entry: LocatedRun, ref: ScopedThreadRef) => {
     const key = scopedThreadKey(ref);
     if (!threads.has(key)) threads.set(key, entry);
   };
-  const add = (environmentId: EnvironmentId, task: FactoryRun) => {
-    if (tasks.has(task.id)) return;
-    tasks.set(task.id, { environmentId, task });
-  };
   const nodes = page ? [...page.nodes, ...page.completedNodes] : [];
+  const nodeById = new Map(nodes.map((node) => [node.id, node]));
   const available = orderServersForSharedTasks(
     servers.filter(
       (s) =>
@@ -172,38 +230,19 @@ export function factoryRuns(servers: readonly FocusServer[], page: FactoryGraphR
     ),
     page?.environmentId,
   );
-  for (const { environmentId, board } of available) {
-    const data = board?.board;
-    if (!data) continue;
-    for (const bucket of [
-      data.running,
-      data.waitingRelease,
-      data.sleeping,
-      data.needsYou,
-      data.ready,
-      data.emergencies,
-      data.turnsWarnings,
-    ]) {
-      for (const task of bucket) add(environmentId, task);
-    }
+  for (const [id, entry] of index.byId) {
+    const run = locateRun(
+      entry,
+      entry.environmentId === page?.environmentId ? nodeById.get(id) : undefined,
+    );
+    if (run) tasks.set(id, run);
   }
+  // The shared index leaves the page out while no server is connected.
   if (page) {
     for (const node of nodes) {
-      const task = nodeRun(node);
-      if (!task) continue;
-      const entry = tasks.get(task.id);
-      if (!entry) add(page.environmentId, task);
-      else if (entry.environmentId === page.environmentId) {
-        // A summary can omit history and delivery that the full page has, even while its status
-        // is fresher. A summary that says `delivery: null` is an answer, so it stays.
-        const turns = task.turns?.length && !entry.task.turns?.length ? task.turns : null;
-        const delivery = task.delivery && entry.task.delivery === undefined ? task.delivery : null;
-        if (turns || delivery)
-          tasks.set(task.id, {
-            ...entry,
-            task: { ...entry.task, ...(turns && { turns }), ...(delivery && { delivery }) },
-          });
-      }
+      const task = index.byId.has(node.id) ? null : nodeRun(node);
+      if (task && !tasks.has(task.id))
+        tasks.set(task.id, { environmentId: page.environmentId, task });
     }
   }
   // Held chats and primary links win over historical turns sharing a chat.

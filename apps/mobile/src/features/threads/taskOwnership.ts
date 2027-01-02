@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 /**
  * The Owner axis of a Factory task: who moves it next. Progress, the other axis, stays with
  * `taskPhase`. Kept free of React so the card, the filter chips, the strip and the inspector
@@ -71,6 +72,7 @@ export interface FactoryStats {
   /** Null when nothing reports it. A derived zero would be a claim nobody checked. */
   readonly unlaunchable: number | null;
   readonly lanes: FactoryHealth["lanes"];
+  /** What is stuck, worst first: the Factory's own items, then the warnings it only counted. */
   readonly items: FactoryHealth["items"];
   /** Work that cannot launch is critical, like a Factory that stopped reporting. */
   readonly level: "ok" | "warn" | "critical";
@@ -82,6 +84,51 @@ function laneRank(lane: string) {
   return at < 0 ? laneOrder.length : at;
 }
 
+const severityRank = { critical: 0, warn: 1, info: 2 };
+const plural = (count: number, one: string, many: string) => (count === 1 ? one : many);
+
+/** The reported items, plus the looping and long-running tasks the Factory counts but does not list. */
+function healthItems(health: FactoryHealth): FactoryHealth["items"] {
+  const listed = (prefix: string) =>
+    health.items.filter((item) => item.key.startsWith(prefix)).length;
+  const loops = health.doomLoopWarnings - listed("doom_loop:");
+  const long = health.longAutoWarnings - listed("long_auto:");
+  return [
+    ...health.items,
+    ...(loops > 0
+      ? [
+          {
+            key: "doom_loop",
+            severity: "warn" as const,
+            title: `${loops} repeating ${plural(loops, "failure", "failures")}`,
+            summary: `${plural(loops, "An attempt keeps", "Attempts keep")} repeating the same failing action.`,
+          },
+        ]
+      : []),
+    ...(long > 0
+      ? [
+          {
+            key: "long_auto",
+            severity: "warn" as const,
+            title: `${long} long ${plural(long, "run", "runs")}`,
+            summary: `${plural(long, "An autonomous task has", "Autonomous tasks have")} run over two hours without a commit.`,
+          },
+        ]
+      : []),
+  ].sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
+}
+
+/**
+ * Whether a person may only look at a Factory's tasks. Every surface that edits a task asks this:
+ * it needs operator access over a live connection (`operable`), and a graph the server read fresh.
+ */
+export function graphReadOnly(
+  operable: boolean,
+  graph: Pick<FactoryGraphResponse, "sources"> | null | undefined,
+) {
+  return !operable || graph?.sources.checkin.status !== "fresh";
+}
+
 /** What an automatic task is doing, in the words the Factory strip uses. */
 function autoState(phase: TaskPhase) {
   if (phase === "working" || phase === "starting") return "running";
@@ -91,7 +138,8 @@ function autoState(phase: TaskPhase) {
 /** The Factory strip's numbers: the Factory's own report, or a count of the graph without one. */
 export function factoryStats(data: FactoryGraphResponse, index: GraphIndex): FactoryStats {
   const health = data.factoryHealth;
-  if (health)
+  if (health) {
+    const items = healthItems(health);
     return {
       source: "factory",
       connected: health.connected,
@@ -101,14 +149,15 @@ export function factoryStats(data: FactoryGraphResponse, index: GraphIndex): Fac
       shipped: health.shippedCount,
       unlaunchable: health.unlaunchableCount,
       lanes: [...health.lanes].sort((a, b) => laneRank(a.lane) - laneRank(b.lane)),
-      items: health.items,
+      items,
       level:
-        health.unlaunchableCount > 0 || health.items.some((item) => item.severity === "critical")
+        health.unlaunchableCount > 0 || items.some((item) => item.severity === "critical")
           ? "critical"
-          : health.items.some((item) => item.severity === "warn")
+          : items.some((item) => item.severity === "warn")
             ? "warn"
             : "ok",
     };
+  }
   const counts = { running: 0, queued: 0, shipped: 0 };
   let escalated = 0;
   for (const task of data.nodes) {

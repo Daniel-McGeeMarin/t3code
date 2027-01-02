@@ -1260,6 +1260,45 @@ export function incidentSummary(entries: readonly FleetIncident[]) {
   return { calm: false, alarm: undefined, statusLabel };
 }
 
+/** What a HUD group's header says for the alerts under it. A ringing chat still speaks over it. */
+export interface HudGroupSummary {
+  readonly calm: boolean;
+  /** The alarm to count down to, if any. */
+  readonly alarm: AlarmRun | undefined;
+  /** What the alerts have in common, shown while no alarm is pending. */
+  readonly label: string | null;
+  /** Every alert was dismissed, and is listed only because its chat is open. */
+  readonly dismissedOnly: boolean;
+}
+
+const dismissedHudSummary: HudGroupSummary = {
+  calm: true,
+  alarm: undefined,
+  label: "Dismissed",
+  dismissedOnly: true,
+};
+
+/** The header speaks for the pinned emergencies. A dismissed one never sets its urgency or clock. */
+export function summarizeHudEmergencyGroup(entries: readonly FleetHudEmergency[]): HudGroupSummary {
+  const pinned = entries.filter((entry) => entry.pinned);
+  if (entries.length && !pinned.length) return dismissedHudSummary;
+  const { calm, alarm, phase } = emergencySummary(pinned);
+  return { calm, alarm, label: phase, dismissedOnly: false };
+}
+
+/** `summarizeHudEmergencyGroup` for the outages of an incident feed. */
+export function summarizeHudIncidentGroup(entries: readonly FleetHudIncident[]): HudGroupSummary {
+  const pinned = entries.filter((entry) => entry.pinned);
+  if (entries.length && !pinned.length) return dismissedHudSummary;
+  const { calm, alarm, statusLabel } = incidentSummary(pinned);
+  return {
+    calm,
+    alarm: alarm && incidentAlarmTarget(alarm),
+    label: statusLabel,
+    dismissedOnly: false,
+  };
+}
+
 /** Whether any connected server currently has an uncontained fire or firing alarm across feeds. */
 export function incidentHasActiveAlert(servers: readonly FocusServer[]): boolean {
   if (
@@ -2025,6 +2064,54 @@ export function workTurns(task: TaskRun): readonly FactoryTurn[] {
 
 export function reviewTurns(task: TaskRun): readonly FactoryTurn[] {
   return orderedTurns(task).filter(isReviewTurn);
+}
+
+/** The message a person jumped to, and the task's last turn at the time of the jump. */
+export interface ViewedTurnBookmark {
+  readonly messageId: string;
+  readonly latestTurn?: number | undefined;
+}
+
+const turnRanIn = (turn: FactoryTurn, fallback: EnvironmentId, thread: ScopedThreadRef) =>
+  turn.threadId === thread.threadId && (turn.environmentId ?? fallback) === thread.environmentId;
+
+/**
+ * The turn on screen in `current`: the bookmarked one a person opened, else the chat's last turn.
+ * A turn claimed since the jump supersedes the bookmark.
+ */
+export function selectViewedTurn(
+  turns: readonly FactoryTurn[],
+  environmentId: EnvironmentId,
+  current: ScopedThreadRef | null | undefined,
+  viewed?: ViewedTurnBookmark | null,
+): FactoryTurn | undefined {
+  if (!current) return undefined;
+  const bookmark =
+    viewed && (viewed.latestTurn === undefined || viewed.latestTurn === turns.at(-1)?.turnSeq)
+      ? viewed.messageId
+      : undefined;
+  const here = (turn: FactoryTurn) => turnRanIn(turn, environmentId, current);
+  return (
+    (bookmark
+      ? turns.find((turn) => turn.threadBookmarkMsgId === bookmark && here(turn))
+      : undefined) ?? turns.findLast(here)
+  );
+}
+
+const NO_DIVIDERS: ReadonlyMap<string, string> = new Map();
+
+/** The label of the turn each message in `thread` opens, keyed by message id. */
+export function turnDividers(
+  turns: readonly FactoryTurn[] | undefined,
+  environmentId: EnvironmentId | undefined,
+  thread: ScopedThreadRef | null | undefined,
+): ReadonlyMap<string, string> {
+  if (!turns?.length || !environmentId || !thread) return NO_DIVIDERS;
+  const dividers = new Map<string, string>();
+  for (const turn of turns)
+    if (turn.threadBookmarkMsgId && turnRanIn(turn, environmentId, thread))
+      dividers.set(turn.threadBookmarkMsgId, `Turn ${turn.turnSeq} · ${turn.role}`);
+  return dividers;
 }
 
 export type TurnChatTransition = "initial" | "continued" | "new" | "revived" | "none";

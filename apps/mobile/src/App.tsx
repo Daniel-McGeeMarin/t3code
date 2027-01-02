@@ -70,6 +70,7 @@ import {
   threadEnvironment,
 } from "./state/threads";
 import { environmentShell, shellCachesReadAtom } from "./state/shell";
+import { startMobilePrefetchCoordinator } from "./state/threadPrefetch";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
 import { useControlTheme } from "./components/ui/useControlTheme";
 import { preloadWelcomeArt } from "./components/ui/WelcomeIntro";
@@ -129,6 +130,7 @@ import {
   recordWorkspaceSelections,
   settingsLinkPage,
 } from "./features/layout/workspace/workspace-selection-store";
+import { startOpeningDetail } from "./features/layout/workspace/useSelectWorkspaceDetail";
 import { workspaceDetailLinkAction } from "./features/layout/workspace/workspace-detail-selection";
 import { NativeLayoutMetricsProvider } from "./native/native-layout-metrics";
 import {
@@ -205,7 +207,10 @@ const appLinking = {
     const current = rootNavigationRef.isReady() ? rootNavigationRef.getRootState() : undefined;
     const selection = workspaceDetailLinkAction(state);
     // A link to a chat is a choice of that chat, also when the app had reopened that same chat.
-    if (selection?.payload.detail.name === "Thread") markWorkspaceThreadReopened(undefined);
+    if (selection?.payload.detail.name === "Thread") {
+      markWorkspaceThreadReopened(undefined);
+      startOpeningDetail(selection.payload.detail);
+    }
     return (
       // Our router handles the selection; React Navigation's type only lists its own actions.
       (selection as ReturnType<typeof getActionFromState>) ??
@@ -306,6 +311,7 @@ const appServiceDisposers = [
   installPermissionUpdateNotice(),
   installThreadOutboxDelivery(),
   installIdleThreadPages(),
+  startMobilePrefetchCoordinator(),
   installComposerAttachmentUploads(),
   startIncomingShareInbox(),
   installAgentNotificationNavigation(linkToAppPath),

@@ -1,4 +1,8 @@
 import {
+  ACTIVE_THREADS_INITIAL_COUNT,
+  ACTIVE_THREADS_PAGE_COUNT,
+} from "@t3tools/client-runtime/state/active-row-window";
+import {
   focusCountdown,
   focusRowLabel,
   focusWaitingReason,
@@ -252,8 +256,6 @@ import {
   planSidebarGroupMove,
   planSidebarThreadDrop,
   resolveAdjacentThreadId,
-  ACTIVE_THREADS_INITIAL_COUNT,
-  ACTIVE_THREADS_PAGE_COUNT,
   resolveSidebarSweepKeys,
   resolveSidebarDropTarget,
   resolveSidebarDropVerb,

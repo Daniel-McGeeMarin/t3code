@@ -925,11 +925,12 @@ const backfillMissingOpenIncidents = Effect.fn("FactoryProjection.backfillMissin
     feed: API["IncidentFeed"],
     board: Board | null,
     nodes: ReadonlyMap<string, FactoryNode>,
+    onGap?: () => void,
   ) {
-    if (!Array.isArray(feed.incidents)) return feed;
+    const listed = Array.isArray(feed.incidents) ? feed.incidents : [];
     const covered = new Set<string>();
     const byId = new Set<string>();
-    for (const item of feed.incidents) {
+    for (const item of listed) {
       byId.add(item.id);
       addCoveredIncidentTasks(covered, item);
     }
@@ -952,7 +953,15 @@ const backfillMissingOpenIncidents = Effect.fn("FactoryProjection.backfillMissin
     if (missing.size === 0) return feed;
     const resolved = yield* Effect.forEach(
       [...missing],
-      (taskId) => client.incident(taskId).pipe(Effect.orElseSucceed(() => null)),
+      (taskId) =>
+        client.incident(taskId).pipe(
+          Effect.catch((error) =>
+            Effect.sync(() => {
+              if (error.status !== 404) onGap?.();
+              return null;
+            }),
+          ),
+        ),
       { concurrency: 4 },
     );
     const added: API["Incident"][] = [];
@@ -964,7 +973,7 @@ const backfillMissingOpenIncidents = Effect.fn("FactoryProjection.backfillMissin
         added.push(item);
       }
     }
-    return added.length > 0 ? { ...feed, incidents: [...feed.incidents, ...added] } : feed;
+    return added.length > 0 ? { ...feed, incidents: [...listed, ...added] } : feed;
   },
 );
 
@@ -1183,6 +1192,8 @@ export const readUnifiedIncidents = Effect.fn("FactoryProjection.readUnifiedInci
     readonly allowFallback?: boolean;
     readonly onUpstreamFailure?: () => void;
     readonly onUpstreamSuccess?: () => void;
+    /** The feed is live but an open emergency missing from it could not be looked up. */
+    readonly onGap?: () => void;
     readonly coverage?: {
       readonly board: Board | null | undefined;
       readonly nodes: ReadonlyMap<string, FactoryNode>;
@@ -1253,7 +1264,8 @@ export const readUnifiedIncidents = Effect.fn("FactoryProjection.readUnifiedInci
               wire,
               coverage.board ?? null,
               coverage.nodes,
-            ).pipe(Effect.orElseSucceed(() => wire))
+              options?.onGap,
+            )
           : wire;
         const bindingByTask = yield* loadBindings;
         const validated = yield* projectIncidents(covered, bindingByTask);

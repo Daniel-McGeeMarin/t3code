@@ -54,6 +54,33 @@ export function sliceOf(filter: FlowFilter): FactorySlice | null {
   return filter.domainScope === "factory" ? (filter.slice ?? null) : null;
 }
 
+const listIndexes = new WeakMap<GraphIndex, GraphIndex>();
+
+/** `listIndex`, built once per graph, so a render over the same graph keeps the same tasks. */
+export function getCachedListIndex(source: GraphIndex): GraphIndex {
+  const cached = listIndexes.get(source);
+  if (cached) return cached;
+  const built = listIndex(source);
+  listIndexes.set(source, built);
+  return built;
+}
+
+/** What a task still waits for: its own list, plus every `blocks` link that leads into it. */
+export function taskBlockers(task: Task, index: GraphIndex, nesting?: TaskNesting): string[] {
+  const linked = (index.incoming.get(task.id) ?? []).flatMap((edge) =>
+    edge.kind === "blocks" ? [edge.from] : [],
+  );
+  return [
+    ...new Set(
+      openBlockers(
+        linked.length ? { ...task, blockedBy: [...task.blockedBy, ...linked] } : task,
+        index,
+        nesting,
+      ),
+    ),
+  ];
+}
+
 /** Shared subtask nesting policy for the mobile timeline and task inspector. */
 export function flowNesting(index: GraphIndex, filter: FlowFilter): TaskNesting {
   const searching = !!filter.query?.trim();
@@ -147,15 +174,20 @@ export interface Section {
   rows: { priority?: string; cards: Card[]; branches?: Branch[] }[];
 }
 
-/** Every open Factory task of the user's own can hold a lineup slot. Incidents and errands run beside it. */
-export function lineupCandidate(task: Task, primaryOwner: string | undefined) {
+/**
+ * Every open Factory task of the user's own can hold a lineup slot. Incidents and errands run
+ * beside it. Once the Factory launches autonomous work itself (`humanSeats`), a slot is a person's
+ * attention, so an autonomous task takes one only when it stops for them.
+ */
+export function lineupCandidate(task: Task, primaryOwner: string | undefined, humanSeats: boolean) {
   return (
     taskDomain(task) === "factory" &&
     task.owner === primaryOwner &&
     task.kind !== "incident" &&
     task.kind !== "errand" &&
     task.triageState !== "intake" &&
-    taskBand(task) !== "completed"
+    taskBand(task) !== "completed" &&
+    !(humanSeats && taskOwner(task) === "auto")
   );
 }
 
@@ -238,7 +270,8 @@ export function buildFlow(
   searchMatches?: SearchMatches,
   nowMs: number = Date.now(),
 ) {
-  const index = listIndex(source);
+  const index = getCachedListIndex(source);
+  const humanSeats = !!data.factoryHealth;
   const searching = !!filter.query?.trim();
   // A task found by its chat or ledger alone has no matching field, so the server vouches for it.
   const serverMatchIds =
@@ -273,7 +306,7 @@ export function buildFlow(
     return { band: layer.band, rows, count: rows.reduce((count, row) => count + row.length, 0) };
   });
   const entry = (task: Task, level = 0): Entry => {
-    const blockers = openBlockers(task, index, nesting);
+    const blockers = taskBlockers(task, index, nesting);
     const owner = teammate(task, index);
     return {
       task,
@@ -296,7 +329,7 @@ export function buildFlow(
       ),
       children,
       preview: preview && preview !== task.project && preview !== landmark(task) ? preview : null,
-      eligible: lineupCandidate(source.tasks.get(task.id) ?? task, data.primaryOwner),
+      eligible: lineupCandidate(source.tasks.get(task.id) ?? task, data.primaryOwner, humanSeats),
       factory: linkedFactoryProgress(task, index),
       upstream: [],
       downstream: [],
@@ -365,9 +398,6 @@ export function buildFlow(
   const counts = domainCounts(index, filter, serverMatchIds);
   const clusters =
     filter.domainScope === "factory" ? factoryClusters(index, filter, serverMatchIds) : [];
-  const candidates = data.nodes
-    .filter((task) => lineupCandidate(task, data.primaryOwner))
-    .sort((a, b) => a.effectivePriority.localeCompare(b.effectivePriority));
   return {
     sections: sections.filter((section) => section.count > 0),
     deadlines,
@@ -376,7 +406,6 @@ export function buildFlow(
     sliceTotal,
     cards,
     nesting,
-    candidates,
     counts,
     clusters,
     searchResults,

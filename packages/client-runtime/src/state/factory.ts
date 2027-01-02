@@ -17,6 +17,7 @@ import {
 } from "@t3tools/contracts/factory";
 import { EnvironmentAuthInvalidError } from "@t3tools/contracts/environmentHttp";
 import { type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { type ServerConfig } from "@t3tools/contracts/server";
 import { type OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
@@ -191,6 +192,26 @@ export function latestFactoryChatStart(
   return latest;
 }
 
+/** The chats of tasks a person locked into the lineup or pinned to the queue, on any server. */
+export function rosterThreadRefs(servers: readonly FocusServer[]): ScopedThreadRef[] {
+  const roster = new Set(
+    servers.flatMap(({ board }) => [
+      ...(board?.factoryBoard?.lineup ?? []),
+      ...(board?.factoryBoard?.queuePinned ?? []),
+    ]),
+  );
+  if (!roster.size) return [];
+  return servers.flatMap(({ board, environmentId }) =>
+    board?.environmentId !== environmentId
+      ? []
+      : (board.taskLinks ?? []).flatMap((link) =>
+          link.primary !== false && roster.has(link.nodeId)
+            ? [{ environmentId: link.environmentId ?? environmentId, threadId: link.threadId }]
+            : [],
+        ),
+  );
+}
+
 export function createFocusEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | HttpClient.HttpClient | R, E>,
   configs: Atom.Atom<ReadonlyMap<EnvironmentId, ServerConfig>>,
@@ -291,7 +312,9 @@ export function createFocusEnvironmentAtoms<R, E>(
       }
       set.add(id);
     };
-    for (const server of get(servers)) {
+    const current = get(servers);
+    for (const ref of rosterThreadRefs(current)) need(ref.environmentId, ref.threadId);
+    for (const server of current) {
       if (!server.board) continue;
       const { needsYou, activeSlots, reviews, incidents } = server.board;
       for (const item of [...needsYou, ...activeSlots.items, ...(reviews ?? [])])

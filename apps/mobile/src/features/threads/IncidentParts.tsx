@@ -1,6 +1,7 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   cleanEmergencyTitle,
   incidentActiveFix,
@@ -10,15 +11,28 @@ import {
   incidentCustomersLabel,
   incidentDowntimeMs,
   incidentFixStageLabel,
-  incidentFixThread,
   incidentPrimaryChat,
+  taskPrimaryChat,
   type EmergencyPhaseBadge,
   type FleetIncident,
   type IncidentChildChat,
 } from "@t3tools/client-runtime/state/factory-board";
+import type { FocusServer } from "@t3tools/client-runtime/state/focus";
+import {
+  chatThreadRef,
+  formatDetectorName,
+  sortAffectedCustomers,
+} from "@t3tools/client-runtime/state/incident-command";
 import { watchClock } from "@t3tools/client-runtime/state/war-room";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { FactoryIncident, FactoryIncidentFix } from "@t3tools/contracts/factory";
+import type {
+  FactoryIncident,
+  FactoryIncidentFix,
+  UnifiedIncident,
+  UnifiedIncidentChat,
+} from "@t3tools/contracts/factory";
+import { useState } from "react";
 import { Pressable, View, type LayoutChangeEvent } from "react-native";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
@@ -103,6 +117,39 @@ export function IncidentCustomers({ incident }: { incident: FactoryIncident }) {
       >
         {summary.label}
       </Text>
+    </View>
+  );
+}
+
+/** Everyone a card's summary leaves out, a press away. Nothing while the summary names them all. */
+export function AllIncidentCustomers({ incident }: { incident: FactoryIncident }) {
+  const [expanded, setExpanded] = useState(false);
+  if (!incidentAffectedCustomersSummary(incident, 2)?.overflow) return null;
+  return (
+    <View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        className="min-h-[44px] flex-row items-center gap-1.5 active:opacity-60"
+        onPress={() => setExpanded(!expanded)}
+      >
+        <SymbolView
+          name={expanded ? "chevron.up" : "chevron.down"}
+          size={12}
+          tintColorClassName="accent-foreground-muted"
+        />
+        <Text className="text-xs font-t3-medium text-foreground-muted">
+          {expanded ? "Hide affected customers" : "Show all affected customers"}
+        </Text>
+      </Pressable>
+      {expanded
+        ? sortAffectedCustomers(incident.affectedCustomers).map(({ customer, status }) => (
+            <View key={customer} className="flex-row items-center gap-2 py-1">
+              <Text className="min-w-0 flex-1 text-sm text-foreground">{customer}</Text>
+              <Text className="text-xs text-foreground-muted">{formatDetectorName(status)}</Text>
+            </View>
+          ))
+        : null}
     </View>
   );
 }
@@ -250,6 +297,30 @@ export function IncidentChild({
   );
 }
 
+/**
+ * The chat of one row working an outage: its own, else the one its task links to. A linked chat
+ * another row already names stays with that row.
+ */
+export function incidentRowChat(
+  chat: Pick<UnifiedIncidentChat, "taskId" | "threadId" | "environmentId">,
+  { coordination }: Pick<UnifiedIncident, "coordination">,
+  environmentId: EnvironmentId,
+  servers: readonly FocusServer[],
+): ScopedThreadRef | null {
+  const own = chatThreadRef(chat, environmentId);
+  if (own) return own;
+  const linked = taskPrimaryChat({ id: chat.taskId }, environmentId, servers);
+  if (!linked) return null;
+  const { commander, supporting, fixes } = coordination;
+  const taken = [commander, ...supporting, ...fixes.flatMap((fix) => [fix, fix.audit])].some(
+    (other) => {
+      const ref = chatThreadRef(other, environmentId);
+      return ref !== null && threadKey(ref) === threadKey(linked);
+    },
+  );
+  return taken ? null : linked;
+}
+
 /** Where an outage's card leads: its lead chat, else another chat working it, else the War Room. */
 export function useIncidentLinks(
   { environmentId, incident }: FleetIncident,
@@ -274,7 +345,7 @@ export function useIncidentLinks(
       child.ref ? openThread(child.ref) : openTask(child.taskId),
     openFix: () => {
       if (!fix) return;
-      const ref = incidentFixThread(fix, environmentId);
+      const ref = incidentRowChat(fix, incident, environmentId, servers);
       if (ref) openThread(ref);
       else openTask(fix.taskId);
     },

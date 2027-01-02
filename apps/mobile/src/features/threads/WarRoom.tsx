@@ -1,5 +1,6 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { useAtomValue } from "@effect/atom-react";
+import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { useNavigation } from "@react-navigation/native";
 import {
   alarmLabel,
@@ -23,11 +24,14 @@ import {
   focusTime,
   taskPriorityTag,
 } from "@t3tools/client-runtime/state/focus";
+import { isFactoryIncidentServer } from "@t3tools/client-runtime/state/incident-command";
 import {
   watchBottomLine,
+  watchClock,
   watchFixStatusLabel,
   watchHealthLabel,
   watchPhaseLabel,
+  watchStartedAt,
   watchStatusLabel,
   type CustomerWatchItem,
   type WatchHealth,
@@ -40,21 +44,22 @@ import {
   type FactoryTaskSnapshot,
   type FocusItem,
   type IncidentPhase,
+  type UnifiedIncident,
 } from "@t3tools/contracts/factory";
 import { type ScopedThreadRef } from "@t3tools/contracts/environment";
-import * as Effect from "effect/Effect";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { useGT, useMessages } from "gt-react-native";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Pressable, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { cn } from "../../lib/cn";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
+import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { defaultGraphEnvironmentAtom, focusEnvironment } from "../../state/focus";
-import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { factoryRuns, type FactoryRun, type LocatedRun } from "./factoryRun";
@@ -63,10 +68,71 @@ import { IncidentFacts, IncidentFix, useIncidentLinks } from "./IncidentParts";
 import { TaskMarkdown } from "./TaskMarkdown";
 import { TaskPriorityPill } from "./TaskPriorityPill";
 import { useFactoryAction } from "./useFactoryAction";
-import { useIncidentActions } from "./useIncidentActions";
+import { incidentCanRing, useIncidentActions } from "./useIncidentActions";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useThreadDecision } from "./useThreadDecision";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
+
+/** One line of a room's list. `node` mounts only near the screen, so a long room opens at once. */
+export interface RoomRow {
+  readonly key: string;
+  /** Rows that measure alike share a type, which the list sizes together. */
+  readonly type: string;
+  /** Space above the row. Rows of one card or one connected line touch. */
+  readonly gap?: "none" | "row" | "section";
+  readonly node: ReactNode;
+}
+
+const rowGap = { none: "px-4", row: "px-4 pt-2.5", section: "px-4 pt-5" };
+
+/** The body every room shares. It scrolls to `revealKey` once, when that row first appears. */
+export function RoomList({
+  rows,
+  revealKey,
+}: {
+  rows: readonly RoomRow[];
+  revealKey?: string | undefined;
+}) {
+  const insets = useSafeAreaInsets();
+  const list = useRef<LegendListRef>(null);
+  const revealIndex = revealKey ? rows.findIndex(({ key }) => key === revealKey) : -1;
+  const [opened] = useState({ index: revealIndex, key: revealKey });
+  const revealed = useRef(opened.index >= 0 ? opened.key : undefined);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scrolls the native list to the row a link asked for, once that row is listed.
+  useEffect(() => {
+    if (revealIndex < 0 || revealed.current === revealKey) return;
+    revealed.current = revealKey;
+    void list.current?.scrollToIndex({ index: revealIndex, animated: false, viewOffset: 12 });
+  }, [revealIndex, revealKey]);
+  return (
+    <LegendList
+      ref={list}
+      renderScrollComponent={NativeScrollView}
+      className="flex-1"
+      contentInsetAdjustmentBehavior="automatic"
+      contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
+      data={rows}
+      estimatedItemSize={88}
+      getItemType={({ type }) => type}
+      {...(opened.index > 0
+        ? { initialScrollIndex: { index: opened.index, viewOffset: 12 } }
+        : undefined)}
+      keyExtractor={({ key }) => key}
+      keyboardShouldPersistTaps="handled"
+      renderItem={({ item }) => <View className={rowGap[item.gap ?? "row"]}>{item.node}</View>}
+    />
+  );
+}
+
+/** A running outage clock. Only a live fire mounts one, and only it ticks. */
+function OutageClock({ since, className }: { since: string; className?: string }) {
+  const m = useMessages();
+  const now = useVisibleSecondClock(true);
+  const start = Date.parse(since);
+  return Number.isFinite(start) ? (
+    <Text className={cn("tabular-nums", className)}>{watchClock(now - start, m)}</Text>
+  ) : null;
+}
 
 const phaseSymbols: Record<IncidentPhase, AppSymbolName> = {
   active_fire: "flame",
@@ -236,7 +302,7 @@ function DecisionCard({ item, onOpenChat }: { item: FocusItem; onOpenChat: () =>
     answer({ environmentId: item.environmentId, input }),
   );
   // A raised hand carries a reason and no choices. Its answer is a conversation.
-  const alert = item.kind === "needs_human";
+  const alert = item.kind === "needs_human" || !item.options.length;
   const recommended = item.options.find((option) => option.recommended);
   const detail = alert ? item.recommendation || item.title : item.recommendation;
   if (decision.state === "saved")
@@ -254,9 +320,15 @@ function DecisionCard({ item, onOpenChat }: { item: FocusItem; onOpenChat: () =>
       {detail && detail !== recommended?.label ? (
         <Text className="text-[13px] leading-[18px] text-foreground">{detail}</Text>
       ) : null}
+      {item.consequenceOfDelay && !alert ? (
+        <Text className="text-xs leading-[17px] text-foreground-muted">
+          <Text className="font-t3-bold text-foreground">If this waits </Text>
+          {item.consequenceOfDelay}
+        </Text>
+      ) : null}
       {alert ? (
         <Button
-          label={gt`Open chat`}
+          label="Answer in chat"
           icon="bubble.left"
           tone="primary"
           size="compact"
@@ -367,6 +439,91 @@ function UndoControl({ item }: { item: FocusItem }) {
   );
 }
 
+type Lever = CustomerWatchItem["incident"]["mitigations"][number];
+const leverHolding = ({ status }: Lever) => status === "applied" || status === "verified";
+const leverStatus: Record<Lever["status"], string> = {
+  intent: "Applying",
+  applied: "Applied",
+  verified: "Verified",
+  unknown: "Undo pending",
+  reverted: "Reverted",
+  expired: "Expired",
+  failed: "Failed",
+};
+
+/** Every change made to hold this outage, each with its own state, expiry and Undo. */
+function Levers({ item, now }: { item: CustomerWatchItem; now: string }) {
+  const gt = useGT();
+  const m = useMessages();
+  const open = item.phase !== "closed";
+  // Levers still holding lead. What was tried and let go follows, dimmed.
+  const levers = [...item.incident.mitigations].sort(
+    (a, b) => Number(leverHolding(b)) - Number(leverHolding(a)),
+  );
+  return (
+    <View className="gap-2.5">
+      {levers.map((lever) => {
+        const holding = open && leverHolding(lever);
+        const expiry = holding ? focusCountdown(lever.expiresAt, now, m) : null;
+        const undo = item.undos.find(({ id }) => id === "mitigation:" + lever.id);
+        return (
+          <View key={lever.id} className="gap-1.5">
+            <Text
+              className={cn("text-[13px]", holding ? "text-foreground" : "text-foreground-muted")}
+            >
+              {lever.summary}
+            </Text>
+            <View className="flex-row flex-wrap items-center gap-1.5">
+              <Text
+                className={cn(
+                  pill,
+                  holding
+                    ? emeraldPill
+                    : open && lever.status === "failed"
+                      ? "bg-danger-foreground/15 text-danger-foreground"
+                      : quietPill,
+                )}
+              >
+                {holding || open ? leverStatus[lever.status] : gt`No longer active`}
+              </Text>
+              {expiry ? (
+                <Text
+                  className={cn(
+                    "text-xs tabular-nums",
+                    expiry.late ? "text-danger-foreground" : "text-foreground-muted",
+                  )}
+                >
+                  {expiry.late ? gt`Expiry passed` : gt`Expires ${{ duration: expiry.text }}`}
+                </Text>
+              ) : holding ? (
+                <Text className="text-xs text-foreground-muted">{gt`No expiry set`}</Text>
+              ) : null}
+            </View>
+            {undo ? <UndoControl key={undo.revision} item={undo} /> : null}
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+function Kpi({ label, value }: { label: string; value: number }) {
+  return (
+    <View
+      accessible
+      accessibilityLabel={`${label}: ${value}`}
+      className="min-w-0 flex-1 gap-0.5 rounded-xl bg-secondary px-3 py-2"
+    >
+      <Text numberOfLines={1} className="text-[11px] text-foreground-muted">
+        {label}
+      </Text>
+      <Text className="text-[17px] font-t3-bold tabular-nums text-foreground">
+        {value.toLocaleString("en-US")}
+      </Text>
+    </View>
+  );
+}
+
 function MergedIncidents({ item }: { item: CustomerWatchItem }) {
   const gt = useGT();
   const [open, setOpen] = useState(false);
@@ -417,10 +574,14 @@ export function WarRoomCard({
   const navigation = useNavigation();
   const actions = useIncidentActions();
   const [confirmDismiss, setConfirmDismiss] = useState(false);
-  const { incident, verdict, phase, stale, thread, decision, undos } = item;
+  const { incident, verdict, phase, stale, thread, decision } = item;
   const environmentId = actions.environmentFor(item);
   const canStart = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperate = useEnvironmentScope(item.environmentId, AuthOrchestrationOperateScope);
+  const canSilence = useEnvironmentScope(
+    actions.silenceEnvironmentFor(item),
+    AuthOrchestrationOperateScope,
+  );
   const urgent = verdict === "needs_human";
   const canChat = !!thread || (canStart && !stale);
   const canDismiss = canOperate && !stale && canDismissIncident(incident);
@@ -430,7 +591,16 @@ export function WarRoomCard({
   const expiry = patch?.active ? focusCountdown(patch.expiresAt ?? null, now, m) : null;
   const fix = incident.fix;
   const fixNodeId = patch?.wave2TodoId;
-  const impact = incident.impact || incident.whatBroke;
+  const customers = incident.bottomLine?.customers.length || (incident.customerName ? 1 : 0);
+  const jobs = incident.bottomLine?.affectedJobs ?? null;
+  const merged = incident.mergedIncidents?.length ?? 0;
+  const failure = actions.failure?.generation === incident.generation ? actions.failure : null;
+  const failureTitle =
+    failure?.action === "dismiss_incident"
+      ? gt`Couldn’t dismiss incident`
+      : failure?.action === "silence_incident"
+        ? "Couldn’t silence the alarm"
+        : gt`Couldn’t open incident chat`;
   return (
     <View
       className={cn(
@@ -456,13 +626,32 @@ export function WarRoomCard({
           {cleanEmergencyTitle(incident.title)}
         </Text>
       </View>
+      {customers || jobs !== null || merged ? (
+        <View className="flex-row gap-2">
+          {customers ? <Kpi label="Customers" value={customers} /> : null}
+          {jobs !== null ? <Kpi label="Affected jobs" value={jobs} /> : null}
+          {merged ? <Kpi label="Merged" value={merged} /> : null}
+        </View>
+      ) : null}
       {incident.decision ? (
-        <Text className="rounded-xl border border-danger-foreground/45 bg-danger-foreground/10 p-2.5 text-[13px] leading-[18px] text-foreground">
-          {[
-            incident.decision.note,
-            ...incident.decision.options.map((option, index) => `${index + 1}. ${option}`),
-          ].join("\n")}
-        </Text>
+        <View className="gap-2 rounded-xl border border-danger-foreground/45 bg-danger-foreground/10 p-2.5">
+          <Text className="text-[13px] leading-[18px] text-foreground">
+            {[
+              incident.decision.note,
+              ...incident.decision.options.map((option, index) => `${index + 1}. ${option}`),
+            ].join("\n")}
+          </Text>
+          {decision || !canChat ? null : (
+            <Button
+              label="Answer in chat"
+              icon="bubble.left"
+              tone="primary"
+              size="compact"
+              disabled={!!actions.busy}
+              onPress={chat}
+            />
+          )}
+        </View>
       ) : null}
       {decision ? (
         <DecisionCard key={decision.revision} item={decision} onOpenChat={chat} />
@@ -481,46 +670,46 @@ export function WarRoomCard({
         <Fact symbol="timer" label={gt`Outage`}>
           <Text className="text-[13px] text-foreground" style={{ fontVariant: ["tabular-nums"] }}>
             {line.window}
-            {line.duration ? (
-              <Text className={cn("font-t3-bold", line.ongoing && "text-danger-foreground")}>
-                {" · " + line.duration}
-              </Text>
+            {line.ongoing ? (
+              <>
+                {" · "}
+                <OutageClock
+                  since={watchStartedAt(incident)}
+                  className="text-[13px] font-t3-bold text-danger-foreground"
+                />
+              </>
+            ) : line.duration ? (
+              <Text className="font-t3-bold">{" · " + line.duration}</Text>
             ) : null}
           </Text>
         </Fact>
         <Fact symbol="checkmark.shield" label={gt`Containment`}>
-          {patch ? (
-            <View className="gap-1.5">
+          {incident.mitigations.length ? (
+            <Levers item={item} now={now} />
+          ) : patch ? (
+            <Text
+              className={cn(
+                "text-[13px]",
+                patch.active ? "text-foreground" : "text-foreground-muted",
+              )}
+            >
+              {patch.summary}
+              {" · "}
               <Text
                 className={cn(
-                  "text-[13px]",
-                  patch.active ? "text-foreground" : "text-foreground-muted",
+                  "tabular-nums",
+                  expiry?.late ? "text-danger-foreground" : "text-foreground-muted",
                 )}
               >
-                {patch.summary}
-                {" · "}
-                <Text
-                  className={expiry?.late ? "text-danger-foreground" : "text-foreground-muted"}
-                  style={{ fontVariant: ["tabular-nums"] }}
-                >
-                  {!patch.active
-                    ? gt`No longer active`
-                    : !expiry
-                      ? gt`No expiry set`
-                      : expiry.late
-                        ? gt`Expiry passed`
-                        : gt`Expires ${{ duration: expiry.text }}`}
-                </Text>
+                {!patch.active
+                  ? gt`No longer active`
+                  : !expiry
+                    ? gt`No expiry set`
+                    : expiry.late
+                      ? gt`Expiry passed`
+                      : gt`Expires ${{ duration: expiry.text }}`}
               </Text>
-              {undos.map((undo) => (
-                <View key={undo.revision} className="gap-1">
-                  {undos.length > 1 || undo.id !== "mitigation:" + patch.id ? (
-                    <Text className="text-xs text-foreground">{undo.title}</Text>
-                  ) : null}
-                  <UndoControl item={undo} />
-                </View>
-              ))}
-            </View>
+            </Text>
           ) : (
             <Text className="text-[13px] text-foreground-muted">{gt`No containment in place`}</Text>
           )}
@@ -568,12 +757,10 @@ export function WarRoomCard({
           </View>
         </Fact>
       </View>
-      {impact ? <TaskMarkdown text={impact} /> : null}
-      {actions.failure?.generation === incident.generation ? (
+      {incident.impact ? <TaskMarkdown text={incident.impact} /> : null}
+      {failure ? (
         <Text accessibilityLiveRegion="polite" className="text-xs text-danger-foreground">
-          {actions.failure.action === "dismiss_incident"
-            ? gt`Couldn’t dismiss incident`
-            : gt`Couldn’t open incident chat`}
+          {failure.detail ? `${failureTitle}. ${failure.detail}` : failureTitle}
         </Text>
       ) : null}
       <View className="flex-row flex-wrap gap-2">
@@ -585,6 +772,28 @@ export function WarRoomCard({
           disabled={!!actions.busy || !canChat}
           onPress={chat}
         />
+        {actions.isSilenced(item) ? (
+          <View
+            accessible
+            accessibilityLiveRegion="polite"
+            className="min-h-[44px] flex-row items-center gap-1.5 px-2"
+          >
+            <SymbolView
+              name="checkmark"
+              size={13}
+              tintColorClassName="accent-adaptive-emerald-700-300"
+            />
+            <Text className="text-[13px] font-t3-medium text-foreground-muted">Alarm silenced</Text>
+          </View>
+        ) : canSilence && incidentCanRing(item) ? (
+          <Button
+            label="Silence alarm"
+            size="compact"
+            loading={actions.busy === "silence_incident"}
+            disabled={!!actions.busy}
+            onPress={() => void actions.silence(item)}
+          />
+        ) : null}
         {fixNodeId ? (
           <Button
             label={gt`Open fix in Factory`}
@@ -633,7 +842,16 @@ export function WarRoomCard({
 }
 
 /** A watched or mitigated incident in the thread list: three quiet lines, one tap for the card. */
-export function WarRoomRow({ item, now }: { item: CustomerWatchItem; now: string }) {
+export function WarRoomRow({
+  item,
+  now,
+  onPress,
+}: {
+  item: CustomerWatchItem;
+  now: string;
+  /** What a tap does inside the War Room. Elsewhere it opens the War Room on this incident. */
+  onPress?: (() => void) | undefined;
+}) {
   const gt = useGT();
   const m = useMessages();
   const navigation = useNavigation();
@@ -661,7 +879,9 @@ export function WarRoomRow({ item, now }: { item: CustomerWatchItem; now: string
         "min-h-[44px] justify-center gap-0.5 rounded-lg px-2 py-1.5 active:bg-secondary",
         stale && "opacity-75",
       )}
-      onPress={() => navigation.navigate("CustomerWatch", { incident: incident.generation })}
+      onPress={
+        onPress ?? (() => navigation.navigate("CustomerWatch", { incident: incident.generation }))
+      }
     >
       <View className="flex-row items-center gap-2">
         <Text className="min-w-0 flex-1 text-sm font-t3-medium text-foreground" numberOfLines={1}>
@@ -674,7 +894,12 @@ export function WarRoomRow({ item, now }: { item: CustomerWatchItem; now: string
         numberOfLines={1}
         style={{ fontVariant: ["tabular-nums"] }}
       >
-        {line.who + " · " + (line.duration ?? line.window)}
+        {line.who + " · "}
+        {line.ongoing ? (
+          <OutageClock since={watchStartedAt(incident)} className="text-xs text-foreground" />
+        ) : (
+          (line.duration ?? line.window)
+        )}
       </Text>
       <Text className="text-xs text-foreground-muted" numberOfLines={1}>
         {detail}
@@ -746,10 +971,12 @@ export function emergencyRoom(hud: readonly LocatedRun[], tasks: Iterable<Locate
 const emergencyRoomAtom = Atom.make((get) => {
   const servers = get(focusEnvironment.servers);
   const environmentId = get(defaultGraphEnvironmentAtom);
-  const page = environmentId
-    ? AsyncResult.getOrElse(get(focusEnvironment.graph({ environmentId })), () => null)
-    : null;
-  return emergencyRoom(fleetEmergencies(servers), factoryRuns(servers, page).tasks.values());
+  const page = environmentId ? get(focusEnvironment.graph({ environmentId })) : null;
+  const graph = page ? AsyncResult.getOrElse(page, () => null) : null;
+  return {
+    room: emergencyRoom(fleetEmergencies(servers), factoryRuns(servers, graph).tasks.values()),
+    loading: page?._tag === "Initial",
+  };
 });
 
 export const pill = "overflow-hidden rounded-full px-2 py-0.5 text-[11px] font-t3-medium";
@@ -1124,7 +1351,19 @@ function EmergencyGroupLabel({ section, count }: { section: EmergencySection; co
   );
 }
 
-function EmergencyAllClear({ monitoring }: { monitoring: number }) {
+/** How much of the Factory a room without pinned emergencies can speak for. */
+type RoomFreshness = "verified" | "partial" | "stale";
+
+/** Nothing on the HUD. Only a current board from every Factory, with nothing ongoing, is clear. */
+function EmergencyQuiet({
+  monitoring,
+  freshness,
+}: {
+  monitoring: number;
+  freshness: RoomFreshness;
+}) {
+  const clear = freshness === "verified" && monitoring === 0;
+  const watched = `${monitoring} ${monitoring === 1 ? "emergency is" : "emergencies are"} still being monitored below.`;
   return (
     <View
       accessible
@@ -1135,17 +1374,31 @@ function EmergencyAllClear({ monitoring }: { monitoring: number }) {
       )}
     >
       <SymbolView
-        name="checkmark.shield"
+        name={clear ? "checkmark.shield" : monitoring ? "eye" : "exclamationmark.shield"}
         size={monitoring ? 22 : 28}
-        tintColorClassName="accent-adaptive-emerald-700-300"
+        tintColorClassName={
+          clear
+            ? "accent-adaptive-emerald-700-300"
+            : monitoring
+              ? "accent-adaptive-sky-600-400"
+              : "accent-adaptive-amber-700-300"
+        }
       />
       <Text className="text-center text-[15px] font-t3-bold text-foreground">
-        All clear. No active emergencies.
+        {clear
+          ? "All clear. No active emergencies."
+          : monitoring
+            ? "Nothing on the Emergency HUD"
+            : "No emergencies reported"}
       </Text>
       <Text className="text-center text-[13px] leading-[18px] text-foreground-muted">
         {monitoring
-          ? `Nothing is pinned to the Emergency HUD. ${monitoring} ${monitoring === 1 ? "emergency is" : "emergencies are"} still being monitored below.`
-          : "Nothing is pinned to the Emergency HUD and no emergency is running."}
+          ? watched
+          : clear
+            ? "Nothing is pinned to the Emergency HUD and no emergency is running."
+            : freshness === "stale"
+              ? "This is the last known board. Reconnect to verify it."
+              : "Not every connected Factory has reported, so this is not verified."}
       </Text>
     </View>
   );
@@ -1155,118 +1408,257 @@ function EmergencySections<Entry>({
   pinned,
   monitoring,
   resolved,
+  lead = [],
+  freshness,
+  missing,
   focus,
   isFocused,
+  entryKey,
   renderCard,
 }: Record<EmergencySection, readonly Entry[]> & {
+  /** Rows above the room, such as why it stands in for another view. */
+  lead?: readonly RoomRow[] | undefined;
+  freshness: RoomFreshness;
+  /** A link asked for an incident that no reachable server has. */
+  missing: boolean;
   focus: string | undefined;
   isFocused: (entry: Entry, focus: string) => boolean;
+  entryKey: (entry: Entry) => string;
   renderCard: (entry: Entry, section: EmergencySection, focused: boolean) => ReactNode;
 }) {
   const focused = (entry: Entry) => !!focus && isFocused(entry, focus);
+  // A new link starts over, so one to a resolved incident always shows its card.
   const [history, setHistory] = useState<{ focus: string | undefined; open: boolean }>();
   const historyOpen = history && history.focus === focus ? history.open : resolved.some(focused);
   const cards = (section: EmergencySection, entries: readonly Entry[]) =>
-    entries.map((entry) => renderCard(entry, section, focused(entry)));
+    entries.map((entry): RoomRow => ({
+      key: entryKey(entry),
+      type: "card",
+      node: renderCard(entry, section, focused(entry)),
+    }));
+  const target = [...pinned, ...monitoring, ...resolved].find(focused);
+  const rows: RoomRow[] = [
+    ...lead,
+    ...(freshness === "stale"
+      ? [
+          {
+            key: "stale",
+            type: "note",
+            node: (
+              <RoomNote warning>
+                Reconnecting to the Factory. This is the last known board.
+              </RoomNote>
+            ),
+          },
+        ]
+      : []),
+    ...(missing
+      ? [
+          {
+            key: "missing",
+            type: "note",
+            node: (
+              <RoomNote>
+                This incident is no longer available. It may have been closed or removed.
+              </RoomNote>
+            ),
+          },
+        ]
+      : []),
+    ...(pinned.length
+      ? [
+          {
+            key: "label:pinned",
+            type: "label",
+            node: <EmergencyGroupLabel section="pinned" count={pinned.length} />,
+          },
+          ...cards("pinned", pinned),
+        ]
+      : [
+          {
+            key: "quiet",
+            type: "quiet",
+            node: <EmergencyQuiet monitoring={monitoring.length} freshness={freshness} />,
+          },
+        ]),
+    ...(monitoring.length
+      ? [
+          {
+            key: "label:monitoring",
+            type: "label",
+            gap: "section" as const,
+            node: <EmergencyGroupLabel section="monitoring" count={monitoring.length} />,
+          },
+          ...cards("monitoring", monitoring),
+        ]
+      : []),
+    ...(resolved.length
+      ? [
+          {
+            key: "label:resolved",
+            type: "toggle",
+            gap: "section" as const,
+            node: (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded: historyOpen }}
+                className="min-h-[44px] flex-row items-center gap-1.5 active:opacity-70"
+                onPress={() => setHistory({ focus, open: !historyOpen })}
+              >
+                <EmergencyGroupLabel section="resolved" count={resolved.length} />
+                <View className="ml-auto">
+                  <SymbolView
+                    name={historyOpen ? "chevron.down" : "chevron.right"}
+                    size={12}
+                    tintColorClassName="accent-foreground-muted"
+                  />
+                </View>
+              </Pressable>
+            ),
+          },
+          ...(historyOpen ? cards("resolved", resolved) : []),
+        ]
+      : []),
+  ];
+  return <RoomList rows={rows} revealKey={target ? entryKey(target) : undefined} />;
+}
+
+/** One quiet sentence about what a room can or cannot show. */
+export function RoomNote({
+  warning = false,
+  children,
+}: {
+  warning?: boolean;
+  children: ReactNode;
+}) {
   return (
-    <>
-      <View className="gap-2.5">
-        {pinned.length ? <EmergencyGroupLabel section="pinned" count={pinned.length} /> : null}
-        {pinned.length ? (
-          cards("pinned", pinned)
-        ) : (
-          <EmergencyAllClear monitoring={monitoring.length} />
-        )}
-      </View>
-      {monitoring.length ? (
-        <View className="gap-2.5">
-          <EmergencyGroupLabel section="monitoring" count={monitoring.length} />
-          {cards("monitoring", monitoring)}
-        </View>
-      ) : null}
-      {resolved.length ? (
-        <View className="gap-2.5">
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ expanded: historyOpen }}
-            className="min-h-[44px] flex-row items-center gap-1.5 active:opacity-70"
-            onPress={() => setHistory({ focus, open: !historyOpen })}
-          >
-            <EmergencyGroupLabel section="resolved" count={resolved.length} />
-            <View className="ml-auto">
-              <SymbolView
-                name={historyOpen ? "chevron.down" : "chevron.right"}
-                size={12}
-                tintColorClassName="accent-foreground-muted"
-              />
-            </View>
-          </Pressable>
-          {historyOpen ? cards("resolved", resolved) : null}
-        </View>
-      ) : null}
-    </>
+    <Text
+      accessibilityLiveRegion="polite"
+      className={cn(
+        "text-[13px] leading-[18px]",
+        warning ? "text-adaptive-amber-700-300" : "text-foreground-muted",
+      )}
+    >
+      {children}
+    </Text>
   );
 }
 
-// Scope the request to the link and live feeds, so changing either drops a late answer.
-const linkedIncidentAtom = Atom.family(
-  ({ refs, environments }: { refs: readonly string[]; environments: readonly EnvironmentId[] }) =>
-    Atom.make((get) =>
-      Effect.gen(function* () {
-        for (const id of refs) {
-          for (const environmentId of environments) {
-            const feed = yield* serverEnvironment.factoryGetIncident
-              .run(get.registry, { environmentId, input: { id } })
-              .pipe(Effect.orElseSucceed(() => null));
-            const incident = feed?.incidents[0];
-            if (feed && incident) return { environmentId, incident, serverTime: feed.serverTime };
-          }
+/** A server's own answer about one incident, in the shape its board lists them. */
+function boardIncident(incident: UnifiedIncident): FactoryIncident {
+  const known = (status: string) =>
+    status === "stalled" || status === "green" ? status : ("recovering" as const);
+  return {
+    ...incident,
+    affectedCustomers: incident.affectedCustomers.map((customer) => ({
+      ...customer,
+      status: known(customer.status),
+      detectors: customer.detectors.map((detector) => ({
+        ...detector,
+        status: known(detector.status),
+      })),
+    })),
+  };
+}
+
+interface IncidentLookup {
+  readonly owner: FleetIncident | undefined;
+  readonly loading: boolean;
+}
+
+/**
+ * The incident a link names when no board lists it, asked of every live server at once. The query
+ * is the one Incident Command reads, so moving between the two repeats no request.
+ */
+const incidentLookupAtom = Atom.family((refs: string) =>
+  Atom.make((get): IncidentLookup => {
+    let loading = false;
+    if (refs)
+      for (const incidentId of refs.split("\n"))
+        for (const { environmentId, status, board } of get(focusEnvironment.servers)) {
+          if (status !== "live" || !board?.incidentFeed) continue;
+          const result = get(focusEnvironment.incident({ environmentId, incidentId }));
+          const feed = AsyncResult.getOrElse(result, () => null);
+          const incident = feed?.incidents[0];
+          if (feed && incident)
+            return {
+              owner: {
+                environmentId,
+                incident: boardIncident(incident),
+                serverTime: feed.serverTime,
+              },
+              loading: false,
+            };
+          if (result._tag === "Initial") loading = true;
         }
-        return undefined;
-      }),
-    ).pipe(Atom.setIdleTTL(0)),
+    return { owner: undefined, loading };
+  }),
 );
 
-function IncidentRoom({ refs }: { refs: readonly (string | undefined)[] }) {
+function IncidentRoom({ focus, focusTaskId, lead }: EmergencyRoomProps) {
   const servers = useAtomValue(focusEnvironment.servers);
+  const refs = [...new Set([focus, focusTaskId])].filter((ref): ref is string => !!ref);
   const all = fleetAllIncidents(servers);
   const local = refs.map((ref) => findIncidentByRef(all, ref)).find((entry) => !!entry);
-  const environments = servers
-    .filter(({ status, board }) => status === "live" && !!board?.incidentFeed)
-    .map(({ environmentId }) => environmentId);
-  const lookup = useAtomValue(
-    linkedIncidentAtom({
-      refs: local ? [] : refs.filter((ref): ref is string => !!ref),
-      environments,
-    }),
-  );
-  const owner = local ?? AsyncResult.getOrElse(lookup, () => undefined);
+  const lookup = useAtomValue(incidentLookupAtom(local ? "" : refs.join("\n")));
+  const owner = local ?? lookup.owner;
   const entries =
     owner && !local && !all.some(({ incident }) => incident.id === owner.incident.id)
       ? [...all, owner]
       : all;
+  const live = servers.some(({ status, board }) => status === "live" && !!board?.incidentFeed);
+  const complete = servers.every(
+    (server) =>
+      server.status !== "loading" &&
+      (!isFactoryIncidentServer(server) ||
+        (server.status === "live" && !!server.board?.incidentFeed)),
+  );
   return (
     <EmergencySections
       {...incidentRoom(fleetIncidents(servers), entries)}
+      lead={lead}
+      freshness={!live ? "stale" : complete ? "verified" : "partial"}
+      missing={refs.length > 0 && !owner && live && !lookup.loading}
       focus={owner?.incident.id}
       isFocused={({ incident }, id) => incident.id === id}
+      entryKey={({ incident }) => `incident:${incident.id}`}
       renderCard={(entry, section, focused) => (
-        <IncidentCard key={entry.incident.id} entry={entry} section={section} focused={focused} />
+        <IncidentCard entry={entry} section={section} focused={focused} />
       )}
     />
   );
 }
 
 /** The room for a Factory that predates its own incident feed: one card per emergency task. */
-function TaskEmergencyRoom({ focus, focusTaskId }: EmergencyRoomProps) {
-  const room = useAtomValue(emergencyRoomAtom);
+function TaskEmergencyRoom({ focus, focusTaskId, lead }: EmergencyRoomProps) {
+  const servers = useAtomValue(focusEnvironment.servers);
+  const { room, loading } = useAtomValue(emergencyRoomAtom);
+  const wanted = focusTaskId ?? focus;
+  const isFocused = ({ task }: LocatedRun, id: string) =>
+    task.id === id || (!!focus && task.incidentKey === focus);
+  const live = servers.some(({ status, board }) => status === "live" && !!board?.board);
+  const complete = servers.every(
+    (server) =>
+      server.status !== "loading" && (!isFactoryIncidentServer(server) || server.status === "live"),
+  );
   return (
     <EmergencySections
       {...room}
-      focus={focusTaskId ?? focus}
-      isFocused={({ task }, id) => task.id === id || (!!focus && task.incidentKey === focus)}
+      lead={lead}
+      freshness={!live ? "stale" : complete ? "verified" : "partial"}
+      missing={
+        !!wanted &&
+        live &&
+        !loading &&
+        ![...room.pinned, ...room.monitoring, ...room.resolved].some((entry) =>
+          isFocused(entry, wanted),
+        )
+      }
+      focus={wanted}
+      isFocused={isFocused}
+      entryKey={({ task }) => `task:${task.id}`}
       renderCard={(entry, section, focused) => (
-        <EmergencyCard key={entry.task.id} entry={entry} section={section} focused={focused} />
+        <EmergencyCard entry={entry} section={section} focused={focused} />
       )}
     />
   );
@@ -1275,16 +1667,15 @@ function TaskEmergencyRoom({ focus, focusTaskId }: EmergencyRoomProps) {
 interface EmergencyRoomProps {
   focus?: string | undefined;
   focusTaskId?: string | undefined;
+  /** Rows above the room, such as why it stands in for another view. */
+  lead?: readonly RoomRow[] | undefined;
 }
 
 /**
  * The room while the Factory is connected: every outage it knows, in the three places a
  * person looks for one. The incident cards stay for a server without it.
  */
-export function EmergencyRoom({ focus, focusTaskId }: EmergencyRoomProps) {
-  return hasFactoryIncidentFeed(useAtomValue(focusEnvironment.servers)) ? (
-    <IncidentRoom refs={[focus, focusTaskId]} />
-  ) : (
-    <TaskEmergencyRoom focus={focus} focusTaskId={focusTaskId} />
-  );
+export function EmergencyRoom(props: EmergencyRoomProps) {
+  const hasFeed = useAtomValue(focusEnvironment.servers, hasFactoryIncidentFeed);
+  return hasFeed ? <IncidentRoom {...props} /> : <TaskEmergencyRoom {...props} />;
 }

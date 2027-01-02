@@ -444,6 +444,64 @@ export function selectCustomerWatchHistory(servers: readonly FocusServer[]) {
     );
 }
 
+/** How far to trust the board: read just now, still connecting, or the last known state. */
+export type WatchFreshness = "live" | "loading" | "stale";
+
+export interface WatchBoard {
+  /** Every listed incident, closed ones of the last day included, in response order. */
+  readonly history: readonly CustomerWatchItem[];
+  readonly active: readonly CustomerWatchItem[];
+  readonly groups: Readonly<Record<IncidentPhase, readonly CustomerWatchItem[]>>;
+  readonly coverage: WatchHealth | null;
+  /** The coverage while a detector is blind, or null. */
+  readonly health: WatchHealth | null;
+  readonly degradedDetectors: readonly string[];
+  readonly freshness: WatchFreshness;
+  /** A server has not answered yet, even while another is already live. */
+  readonly loading: boolean;
+  /** Incidents in each phase, and all that are not closed as `open`. */
+  readonly counts: Readonly<Record<"open" | IncidentPhase, number>>;
+}
+
+function watchBoard(servers: readonly FocusServer[]): WatchBoard {
+  const history = selectCustomerWatchHistory(servers);
+  const groups = groupWatchByPhase(history);
+  const active = history.filter(isActiveWatchItem);
+  const coverage = selectWatchCoverage(servers);
+  const loading = servers.some((s) => s.status === "loading");
+  const live = servers.some(
+    (s) => s.status === "live" && s.board?.sources.pager.status === "fresh",
+  );
+  return {
+    history,
+    active,
+    groups,
+    coverage,
+    health: coverage?.degraded.length ? coverage : null,
+    degradedDetectors: coverage?.degraded ?? [],
+    freshness: live ? "live" : loading ? "loading" : "stale",
+    loading,
+    counts: {
+      open: active.length,
+      active_fire: groups.active_fire.length,
+      on_guard: groups.on_guard.length,
+      mitigated: groups.mitigated.length,
+      closed: groups.closed.length,
+    },
+  };
+}
+
+const watchBoardCache = new WeakMap<readonly FocusServer[], WatchBoard>();
+
+/** Built once for each answer from the servers, so a clock tick and a reopened page reuse it. */
+export function getCachedWatchBoard(servers: readonly FocusServer[]): WatchBoard {
+  const cached = watchBoardCache.get(servers);
+  if (cached) return cached;
+  const built = watchBoard(servers);
+  watchBoardCache.set(servers, built);
+  return built;
+}
+
 /** A shared pager generation can appear on more than one connected machine. */
 export function createWatchTransitionTracker() {
   const tones = new Map<

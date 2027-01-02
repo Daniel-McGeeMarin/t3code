@@ -3,6 +3,7 @@ import {
   composerShortcutEmpty,
 } from "@t3tools/client-runtime/composer-shortcut-context";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { turnDividers } from "@t3tools/client-runtime/state/factory-board";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { resolveThreadOrigin } from "@t3tools/client-runtime/thread-origin";
@@ -2060,15 +2061,11 @@ export default function ChatView(props: ChatViewProps) {
   const taskEntry = useAtomValue(factoryTasksAtom, (tasks) =>
     tasks.byThread.get(displayedTimelineKey),
   );
-  const turnDividers = new Map<string, string>();
-  for (const turn of taskEntry?.task.turns ?? []) {
-    if (
-      turn.threadBookmarkMsgId &&
-      turn.threadId === displayedThreadRef?.threadId &&
-      (turn.environmentId ?? taskEntry?.environmentId) === displayedThreadRef?.environmentId
-    )
-      turnDividers.set(turn.threadBookmarkMsgId, `Turn ${turn.turnSeq} · ${turn.role}`);
-  }
+  const dividers = turnDividers(
+    taskEntry?.task.turns,
+    taskEntry?.environmentId,
+    displayedThreadRef,
+  );
   const {
     worktreeSetup,
     isPreparingWorktree,
@@ -4522,7 +4519,7 @@ export default function ChatView(props: ChatViewProps) {
                   }
                   routeThreadKey={displayedTimelineKey}
                   displayThreadKey={displayedTimelineKey}
-                  turnDividers={turnDividers}
+                  turnDividers={dividers}
                   announceTurnStatus={!isProviderSubagent}
                   onOpenToolDiff={parentPanel?.openToolDiff ?? onOpenToolDiffStable}
                   {...(canForkInView ? { onForkFromRun: onForkFromRunStable } : {})}

@@ -18,6 +18,7 @@ import {
 import {
   applyLineupOverlayToRoster,
   isFocusRequestError,
+  rosterThreadRefs,
 } from "@t3tools/client-runtime/state/factory";
 import {
   isAtomCommandInterrupted,
@@ -25,7 +26,7 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { MAX_FACTORY_ROSTER_SIZE, type FactoryRosterSettings } from "@t3tools/contracts/settings";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -78,20 +79,10 @@ export const factoryRosterSettingsAtom = Atom.make((get): FactoryRosterSettings 
 
 // A cold shell omits older settled chats. Fetch locked and queue-pinned ones without opening history.
 const lockedThreads = Atom.make((get) => {
-  const roster = get(factoryRosterSettingsAtom);
-  const pinnedOrLocked = new Set([...roster.locked, ...(roster.queuePinned ?? [])]);
-  if (!pinnedOrLocked.size) return null;
-  const mount = (environmentId: EnvironmentId, threadId: ThreadId) => {
+  for (const { environmentId, threadId } of rosterThreadRefs(get(focusEnvironment.servers))) {
     const shell = get(environmentSnapshotAtom(environmentId));
     if (shell && !shell.threads.some((thread) => thread.id === threadId))
       get(threadFamilies.mountAtom(environmentId, threadId, "focus"));
-  };
-  for (const { board, environmentId } of get(focusEnvironment.servers)) {
-    if (!board || board.environmentId !== environmentId) continue;
-    for (const link of board.taskLinks ?? []) {
-      if (link.primary !== false && pinnedOrLocked.has(taskRosterKey(link.nodeId)))
-        mount(link.environmentId ?? environmentId, link.threadId);
-    }
   }
   return null;
 }).pipe(Atom.setIdleTTL(0));

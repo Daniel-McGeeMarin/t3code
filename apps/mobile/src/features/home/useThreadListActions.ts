@@ -1,5 +1,10 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
+import { isFocusRequestError } from "@t3tools/client-runtime/state/factory";
+import {
+  atomCommandFailureMessage,
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { getThreadListOrderedSection } from "@t3tools/client-runtime/state/thread-list";
@@ -278,6 +283,12 @@ export function useThreadListActions(): {
   readonly archiveThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
   readonly confirmDeleteThread: (thread: EnvironmentThreadShell) => void;
   readonly settleThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
+  /** Marks a Factory task done on its own server. Resolves true only once that server agrees. */
+  readonly completeFactoryTask: (
+    nodeId: string,
+    environmentId: EnvironmentThreadShell["environmentId"],
+    expectedRevision?: number,
+  ) => Promise<boolean>;
   readonly snoozeThread: (thread: EnvironmentThreadShell, snoozedUntil: string) => Promise<boolean>;
   readonly unsnoozeThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
   readonly unsettleThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
@@ -412,6 +423,37 @@ export function useThreadListActions(): {
     );
   };
   const graphAction = useAtomCommand(focusEnvironment.graphAction, { reportFailure: false });
+  const completingTasks = useRef(new Set<string>());
+  const completeFactoryTask = async (
+    nodeId: string,
+    environmentId: EnvironmentThreadShell["environmentId"],
+    expectedRevision?: number,
+  ) => {
+    const failed = m(msg("Couldn’t confirm the task update. Check Factory."));
+    if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
+      Dialog.alert(failed, m(msg("This connection cannot change threads.")));
+      return false;
+    }
+    if (completingTasks.current.has(nodeId)) return false;
+    completingTasks.current.add(nodeId);
+    selectionHaptic();
+    const result = await graphAction({
+      environmentId,
+      input: {
+        environmentId,
+        nodeId,
+        action: "done",
+        ...(typeof expectedRevision === "number" ? { expectedRevision } : {}),
+      },
+    });
+    completingTasks.current.delete(nodeId);
+    if (result._tag === "Success") return true;
+    if (!isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      Dialog.alert(failed, isFocusRequestError(error) ? error.message : undefined);
+    }
+    return false;
+  };
   const syncSettlement = (thread: EnvironmentThreadShell): CheckInPrompt[] => {
     const { environmentId, id } = thread;
     if (!hasThreadOperationPermission(thread)) return [];
@@ -1775,6 +1817,7 @@ export function useThreadListActions(): {
     settleThread: useStableCallback((thread: EnvironmentThreadShell) =>
       settleThread(liveThread(thread)),
     ),
+    completeFactoryTask: useStableCallback(completeFactoryTask),
     snoozeThread: useStableCallback((thread: EnvironmentThreadShell, snoozedUntil: string) =>
       snoozeThread(liveThread(thread), snoozedUntil),
     ),

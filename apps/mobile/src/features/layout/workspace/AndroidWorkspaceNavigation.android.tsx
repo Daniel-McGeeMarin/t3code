@@ -23,6 +23,7 @@ import { useWorkspaceConnectionState } from "../../../state/workspace";
 import { androidWorkspaceNavigationColors } from "./android-workspace-navigation-colors";
 import {
   androidWorkspaceTabNavigationState,
+  sameRoutes,
   type AndroidWorkspaceNavigationTab,
 } from "./android-workspace-tabs";
 import { useAppearancePreferences } from "../../settings/appearance/AppearancePreferencesProvider";
@@ -30,7 +31,7 @@ import { useSoftKeyboardShowing } from "../../keyboard/useSoftKeyboardShowing";
 import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
 import { useAndroidWorkspaceRoot } from "./AndroidWorkspaceTabsProvider";
 import { useNavigationTabOrder, useHiddenNavigationTabs } from "./navigation-tabs";
-import { useWorkspaceTabs } from "./WorkspaceTabsContext";
+import { useWorkspaceTabControls, useWorkspaceTabsSelector } from "./WorkspaceTabsContext";
 import {
   FLOATING_TABS,
   floatingTabsBarWidth,
@@ -90,7 +91,9 @@ export function AndroidWorkspaceNavigation(props: {
   /** The rail needs the whole workspace while it widens over the list. */
   readonly onOverlayChange?: (overlay: boolean) => void;
 }) {
-  const workspace = useWorkspaceTabs()!;
+  // Search and scroll positions live in the same tab state, so only the selection is read here.
+  const workspace = useWorkspaceTabControls()!;
+  const currentTab = useWorkspaceTabsSelector((state) => state.selectedTab)!;
   const gt = useGT();
   const m = useMessages();
   const order = useNavigationTabOrder();
@@ -112,7 +115,7 @@ export function AndroidWorkspaceNavigation(props: {
     androidWorkspaceNavigationColors(colors, rail, floating);
   const selectedTab = selectedNavigationTab(
     order,
-    workspace.state.selectedTab,
+    currentTab,
     root?.settingsOpen ?? false,
     hidden,
     rail ? 5 : 4,
@@ -162,19 +165,12 @@ export function AndroidWorkspaceNavigation(props: {
           // The provider renders inside the root stack's layout, so the container's root state is
           // that stack's current state.
           const rootState = rootNavigationRef.getRootState();
-          // Between list tabs over Home alone the reset changes nothing, but its new state object
-          // still re-renders every screen that reads focus.
-          const alreadyHome =
-            tab !== "settings" &&
-            rootState?.routes.length === 1 &&
-            rootState.routes[0]?.name === "Home";
-          if (root && rootState && !alreadyHome) {
-            navigation.dispatch({
-              ...CommonActions.reset(
-                androidWorkspaceTabNavigationState(rootState, tab, layout.usesSplitView),
-              ),
-              target: root.key,
-            });
+          const next =
+            rootState && androidWorkspaceTabNavigationState(rootState, tab, layout.usesSplitView);
+          // A reset that changes nothing still hands out a new state object, which re-renders every
+          // screen that reads focus.
+          if (root && next && !sameRoutes(rootState, next)) {
+            navigation.dispatch({ ...CommonActions.reset(next), target: root.key });
           }
           props.onSelect?.();
         }}

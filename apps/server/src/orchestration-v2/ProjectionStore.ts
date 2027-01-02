@@ -954,6 +954,16 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<{ readonly threadId: ThreadId; readonly parentThreadId: ThreadId }>,
     ProjectionStoreV2Error
   >;
+  /**
+   * Every thread below this one that is not deleted, forks included, parents before their
+   * children. An archived or deleted thread in between does not hide the ones below it.
+   */
+  readonly listDescendantThreads: (
+    threadId: ThreadId,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly threadId: ThreadId; readonly archived: boolean }>,
+    ProjectionStoreV2Error
+  >;
   readonly hasPendingDelegatedCompletion: (
     childThreadId: ThreadId,
   ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
@@ -10470,6 +10480,45 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ),
         Effect.mapError(controlReadError(threadId)),
       );
+    const listDescendantThreads: ProjectionStoreV2Shape["listDescendantThreads"] = (threadId) =>
+      sql<{
+        readonly thread_id: string;
+        readonly parent_thread_id: string;
+        readonly archived: number;
+        readonly deleted: number;
+      }>`SELECT
+          t.thread_id,
+          json_extract(t.payload_json, '$.lineage.parentThreadId') AS parent_thread_id,
+          t.archived_at IS NOT NULL AS archived,
+          t.deleted_at IS NOT NULL AS deleted
+        FROM orchestration_v2_projection_threads t
+        WHERE CASE WHEN json_valid(t.payload_json)
+            THEN json_extract(t.payload_json, '$.lineage.rootThreadId') END = (
+            SELECT json_extract(member.payload_json, '$.lineage.rootThreadId')
+            FROM orchestration_v2_projection_threads member
+            WHERE member.thread_id = ${threadId}
+          )
+          AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NOT NULL
+        ORDER BY t.thread_id`.pipe(
+        Effect.map((rows) => {
+          const children = Map.groupBy(rows, (row) => row.parent_thread_id);
+          const visited = new Set<string>([threadId]);
+          const descendants: Array<(typeof rows)[number]> = [];
+          // Set iteration also visits the ids added here, which walks the whole family.
+          for (const id of visited)
+            for (const child of children.get(id) ?? [])
+              if (!visited.has(child.thread_id)) {
+                visited.add(child.thread_id);
+                descendants.push(child);
+              }
+          return descendants.flatMap((row) =>
+            row.deleted === 1
+              ? []
+              : [{ threadId: ThreadId.make(row.thread_id), archived: row.archived === 1 }],
+          );
+        }),
+        Effect.mapError(controlReadError(threadId)),
+      );
     const hasPendingDelegatedCompletion: ProjectionStoreV2Shape["hasPendingDelegatedCompletion"] =
       Effect.fn("ProjectionStore.hasPendingDelegatedCompletion")((childThreadId) =>
         sql`SELECT 1 FROM orchestration_v2_projection_subagents AS task
@@ -15304,6 +15353,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       listIdleAppOwnedChildThreadIds: readOnReader(listIdleAppOwnedChildThreadIds),
       findAppOwnedTaskThreadId: readOnReader(findAppOwnedTaskThreadId),
       listLiveNestedThreads: readOnReader(listLiveNestedThreads),
+      listDescendantThreads: readOnReader(listDescendantThreads),
       hasPendingDelegatedCompletion: readOnReader(hasPendingDelegatedCompletion),
       getNextTurnItemOrdinal: readOnReader(getNextTurnItemOrdinal),
       getTurnItem: readOnReader(getTurnItem),

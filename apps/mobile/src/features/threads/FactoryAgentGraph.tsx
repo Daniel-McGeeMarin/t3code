@@ -14,17 +14,20 @@ import {
 } from "@t3tools/client-runtime/state/factory-agent-graph";
 import {
   activeTurn,
-  nonPrimaryWorkChatNotice,
-  workTurns,
+  isReviewTurn,
+  orderedTurns,
+  selectViewedTurn,
   type TurnChatInfo,
+  type ViewedTurnBookmark,
 } from "@t3tools/client-runtime/state/factory-board";
+import type { FactoryTurn } from "@t3tools/contracts/factory";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { deriveThreadRelationshipGraph } from "@t3tools/client-runtime/state/thread-relationships";
 import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
-import { MessageId } from "@t3tools/contracts/baseSchemas";
+import { MessageId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Atom from "effect/reactivity/Atom";
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -42,7 +45,7 @@ import {
   toneText,
   type FactoryTone,
 } from "./factoryLook";
-import type { LocatedRun } from "./factoryRun";
+import type { FactoryRun, LocatedRun } from "./factoryRun";
 
 const nodeTone: Record<AgentGraphNode["state"], FactoryTone> = {
   live: "live",
@@ -51,6 +54,63 @@ const nodeTone: Record<AgentGraphNode["state"], FactoryTone> = {
   done: "neutral",
   idle: "neutral",
 };
+
+interface TurnHistory {
+  readonly all: readonly FactoryTurn[];
+  readonly work: readonly FactoryTurn[];
+  readonly reviews: number;
+}
+const noHistory: TurnHistory = { all: [], work: [], reviews: 0 };
+const histories = new WeakMap<readonly FactoryTurn[], TurnHistory>();
+
+/** A task's turns in order, sorted once for each revision of its turn list. */
+export function turnHistory(task: FactoryRun): TurnHistory {
+  const { turns } = task;
+  if (!turns?.length) return noHistory;
+  const cached = histories.get(turns);
+  if (cached) return cached;
+  const all = orderedTurns(task);
+  const work = all.filter((turn) => !isReviewTurn(turn));
+  const built = { all, work, reviews: all.length - work.length };
+  histories.set(turns, built);
+  return built;
+}
+
+/** The last turn a person opened by its bookmark. Later turns in the same chat supersede it. */
+let viewedTurn: (ViewedTurnBookmark & { readonly threadKey: string }) | null = null;
+const viewedListeners = new Set<() => void>();
+const subscribeViewedTurn = (listener: () => void) => {
+  viewedListeners.add(listener);
+  return () => {
+    viewedListeners.delete(listener);
+  };
+};
+const readViewedTurn = () => viewedTurn;
+
+/** Scrolls a chat to one of its turns, and keeps that turn marked as the one on screen. */
+export function jumpToTurn(
+  ref: ScopedThreadRef,
+  bookmark: string | null | undefined,
+  latestTurn: number | undefined,
+) {
+  if (!bookmark) return;
+  const threadKey = scopedThreadKey(ref);
+  requestThreadMessageJump(threadKey, MessageId.make(bookmark));
+  viewedTurn = { threadKey, messageId: bookmark, latestTurn };
+  for (const listener of viewedListeners) listener();
+}
+
+/** The turn on screen in `chat`: the one a person opened, else the chat's last turn. */
+export function useViewedTurn(
+  task: FactoryRun,
+  environmentId: EnvironmentId,
+  chat: ScopedThreadRef | undefined,
+) {
+  const viewed = useSyncExternalStore(subscribeViewedTurn, readViewedTurn, readViewedTurn);
+  if (!chat) return undefined;
+  const bookmark = viewed?.threadKey === scopedThreadKey(chat) ? viewed : null;
+  return selectViewedTurn(turnHistory(task).all, environmentId, chat, bookmark);
+}
 
 const line = "bg-foreground-muted/30";
 const liveLine = "bg-adaptive-emerald-700-300/60";
@@ -292,9 +352,14 @@ export function FactoryAgentGraph({
   /** More about the current turn, inside its card. */
   children?: ReactNode;
 }) {
-  const [opened, setOpened] = useState<readonly AgentFoldGroup[]>([]);
+  const [toggled, setToggled] = useState<Partial<Record<AgentFoldGroup, boolean>>>({});
+  // A fold that hides the turn on screen starts open, so its mark is never out of sight.
+  const isOpen = (group: AgentFoldGroup) =>
+    toggled[group] ??
+    (hereId !== null &&
+      foldAgentNodes(group, graph[group], false).hidden.some((node) => node.id === hereId));
   const items = (group: AgentFoldGroup): readonly Item[] => {
-    const { shown, hidden, folds } = foldAgentNodes(group, graph[group], opened.includes(group));
+    const { shown, hidden, folds } = foldAgentNodes(group, graph[group], isOpen(group));
     const nodes = shown.map((node): Item => ({ kind: "node", node }));
     if (!folds) return nodes;
     const fold: Item = { kind: "fold", group, count: hidden.length };
@@ -326,7 +391,7 @@ export function FactoryAgentGraph({
         const first = at === 0;
         const last = at === steps.length - 1;
         if (step.kind === "fold") {
-          const open = opened.includes(step.group);
+          const open = isOpen(step.group);
           return (
             <Step
               key={`fold:${step.group}`}
@@ -341,11 +406,7 @@ export function FactoryAgentGraph({
                 accessibilityRole="button"
                 accessibilityState={{ expanded: open }}
                 className="min-h-[44px] flex-row items-center gap-1.5 active:opacity-60"
-                onPress={() =>
-                  setOpened(
-                    open ? opened.filter((group) => group !== step.group) : [...opened, step.group],
-                  )
-                }
+                onPress={() => setToggled({ ...toggled, [step.group]: !open })}
               >
                 <Text className="text-[13px] text-foreground-muted">
                   {open ? "Show fewer" : agentFoldName[step.group](step.count)}
@@ -419,8 +480,9 @@ export function TaskAgentGraph({
 }) {
   // Undefined until a person picks. An open review shows itself in the graph.
   const [picked, setPicked] = useState<boolean>();
-  const showReviews =
-    picked ?? (!!chat && nonPrimaryWorkChatNotice(task, environmentId, chat)?.kind === "review");
+  const history = turnHistory(task);
+  const viewed = useViewedTurn(task, environmentId, chat);
+  const showReviews = picked ?? (!!viewed && isReviewTurn(viewed));
   const thread = taskGraphThread(task, environmentId);
   const shells = useAtomValue(
     thread ? environmentThreadShells.descendantSubagentsAtom(thread) : noThreads,
@@ -438,16 +500,18 @@ export function TaskAgentGraph({
         )
       : [],
   });
-  // Turns can share a chat, so the latest one in it is the one on screen.
+  // A chat that is no turn's own can still be one of the sub-agents.
+  const nodes = [...graph.earlier, graph.current, ...graph.agents];
   const here = chat
-    ? [...graph.earlier, graph.current, ...graph.agents].findLast(
+    ? (nodes.find((node) => node.id === `turn:${viewed?.id}`) ??
+      nodes.findLast(
         (node) =>
           node.thread?.threadId === chat.threadId &&
           node.thread?.environmentId === chat.environmentId,
-      )
+      ))
     : undefined;
   const hasWork =
-    workTurns(task).length > 0 || (!!task.activeAgent && task.activeAgent.role !== "review");
+    history.work.length > 0 || (!!task.activeAgent && task.activeAgent.role !== "review");
   const held = activeTurn(task);
   // The brief belongs to the turn an agent holds, so it hides along with a hidden review.
   const brief = graph.current.id === `turn:${held?.id}` ? held?.brief?.trim() : undefined;
@@ -467,7 +531,7 @@ export function TaskAgentGraph({
         if (!ref) return null;
         return () => {
           // The bookmark lands on the turn that was pressed.
-          if (bookmark) requestThreadMessageJump(scopedThreadKey(ref), MessageId.make(bookmark));
+          jumpToTurn(ref, bookmark, history.all.at(-1)?.turnSeq);
           onOpenChat(ref);
         };
       }}

@@ -1,8 +1,15 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { taskGraphThread, taskNeighbors } from "@t3tools/client-runtime/state/factory-agent-graph";
 import {
+  deliveryPrLink,
+  deliveryStageElapsed,
   isReleasePaused,
+  overrideMutations,
+  pendingOverrides,
+  providerCommands,
+  remainingMs,
   taskTurnLabel,
+  troubledProviders,
   waitLabel,
 } from "@t3tools/client-runtime/state/factory-board";
 import {
@@ -13,14 +20,21 @@ import {
   type FactorySlice,
   type OverviewTask,
 } from "@t3tools/client-runtime/state/factory-overview";
+import { focusTime } from "@t3tools/client-runtime/state/focus";
 import {
   landmark,
+  mergeTaskDetail,
   needsTaskDetail,
   phaseLabel,
   type GraphIndex,
   type Task,
 } from "@t3tools/client-runtime/state/task-graph";
-import type { FactoryDigest, FactoryGraphResponse } from "@t3tools/contracts/factory";
+import type {
+  FactoryBoardProviderHealth,
+  FactoryDigest,
+  FactoryFounderOverride,
+  FactoryGraphResponse,
+} from "@t3tools/contracts/factory";
 import { useState, type ReactNode } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -28,9 +42,11 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import * as Dialog from "../../components/ui/Dialog";
 import { RefreshControl } from "../../components/ui/RefreshControl";
-import { useNowMinuteMs } from "../../lib/clock";
+import { Sheet } from "../../components/ui/Sheet";
 import { cn } from "../../lib/cn";
+import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { focusEnvironment } from "../../state/focus";
 import { useEnvironmentQuery } from "../../state/query";
 import { TaskAgentGraph } from "./FactoryAgentGraph";
@@ -42,6 +58,7 @@ import {
   PanelNote,
   PillButton,
   SectionHead,
+  toneBorder,
   ToneDot,
   toneText,
   type FactoryTone,
@@ -55,17 +72,30 @@ import {
   ReportWindowControl,
   type ReportWindow,
 } from "./FactoryReport";
-import type { FactoryPage } from "./FactoryPageTabs";
+import { FactoryLayer, usePageMinuteMs, type FactoryPage } from "./FactoryPageTabs";
 import { nodeRun, runLabel, type FactoryRun } from "./factoryRun";
 import { DeliveryRail } from "./FactoryTaskParts";
-import { FactoryHealthRow, FactoryHealthSheet } from "./TaskGraphOwnership";
-import { LineupStrip } from "./TaskGraphTimeline";
-import { factoryStats, type FactoryStats } from "./taskOwnership";
-import { useTaskChat, type GraphActions } from "./taskGraphActions";
+import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
+import { FactoryHealthRow, FactoryHealthSheet, OwnerBadge } from "./TaskGraphOwnership";
+import { DeadlinePill, LineupStrip, TurnsWarning } from "./TaskGraphTimeline";
+import { factoryStats, taskOwner, type FactoryStats } from "./taskOwnership";
+import { useTaskChat, warmTaskPress, type GraphActions } from "./taskGraphActions";
 
 const RECEIPTS = 5;
 const DECISIONS = 5;
-const LIVE = 6;
+const RUNNING = 4;
+const SHIPPING = 3;
+
+const overviews = new WeakMap<GraphIndex, FactoryOverviewModel>();
+
+/** `factoryOverview`, built once per graph: the tab counts and every page read the same one. */
+export function getCachedOverview(index: GraphIndex): FactoryOverviewModel {
+  const cached = overviews.get(index);
+  if (cached) return cached;
+  const built = factoryOverview(index);
+  overviews.set(index, built);
+  return built;
+}
 
 /** One number, what it means right now, and a tap to the tasks behind it. */
 function PulseCell({
@@ -123,12 +153,15 @@ function PulseCell({
 
 function Pulse({
   model,
+  stats,
   digest,
   windowHours,
   onSlice,
   onReport,
 }: {
   model: FactoryOverviewModel;
+  /** The Factory's own totals, which also count what this graph does not list. */
+  stats: FactoryStats;
   digest: FactoryDigest | null;
   windowHours: ReportWindow;
   onSlice: (slice: FactorySlice) => void;
@@ -136,6 +169,7 @@ function Pulse({
 }) {
   const messes = model.needs_you.filter(({ task }) => task.pauseKind === "mess_report").length;
   const paused = model.shipping.filter(({ task }) => isReleasePaused(task)).length;
+  const sleeping = model.running.filter(({ task }) => task.state === "sleeping").length;
   const { label } = reportWindow(windowHours);
   return (
     <View accessibilityLabel="Factory pulse" className={factoryPanel}>
@@ -163,9 +197,9 @@ function Pulse({
         <View className="w-px bg-border" />
         <PulseCell
           label="Running"
-          value={model.running.length}
+          value={stats.running}
           tone="live"
-          detail="Without you"
+          detail={sleeping ? `${sleeping} sleeping` : "Without you"}
           onPress={() => onSlice("running")}
         />
       </View>
@@ -181,7 +215,7 @@ function Pulse({
         <View className="w-px bg-border" />
         <PulseCell
           label="Queued"
-          value={model.queued.length}
+          value={stats.queued}
           detail={model.waiting ? `${model.waiting} waiting` : "Next in line"}
           onPress={() => onSlice("queued")}
         />
@@ -380,6 +414,17 @@ function DailyReport({
       <View className={factoryPanel}>
         {digest && summary ? (
           <>
+            {error ? (
+              <View className="flex-row items-center gap-2 border-b border-border py-1.5 pr-1.5 pl-3.5">
+                <Text
+                  accessibilityLiveRegion="polite"
+                  className="min-w-0 flex-1 text-[13px] leading-[18px] text-danger-foreground"
+                >
+                  {`Couldn’t refresh. Showing the report from ${focusTime(digest.generatedAt, true)}.`}
+                </Text>
+                <Button size="compact" label="Retry" loading={isPending} onPress={refresh} />
+              </View>
+            ) : null}
             <View className="p-3.5">
               <FlowPulse compact flow={digest.flowEfficiency} />
             </View>
@@ -453,13 +498,13 @@ function LiveGraph({
       : null,
   );
   const full = detail.data?.node;
-  const task = full?.turns?.length ? { ...listed, turns: full.turns } : listed;
+  const task = full ? mergeTaskDetail(listed, full) : listed;
   const run = nodeRun(task);
   if (!run) return null;
   const links = taskNeighbors(task, (id) => index.tasks.get(id), blockers);
   const chat = owner ? null : taskGraphThread(run, environmentId);
   const title = landmark(task);
-  const acceptance = (full ?? listed).acceptance?.trim();
+  const acceptance = task.acceptance?.trim();
   return (
     <View className="gap-1 px-3 pb-2">
       <TaskAgentGraph
@@ -470,7 +515,7 @@ function LiveGraph({
         onOpenChat={actions.open}
         onPickTask={actions.pick}
       />
-      <View className="flex-row gap-2 pl-[22px]">
+      <View className="flex-row flex-wrap gap-x-2 pl-[22px]">
         {chat ? (
           <PillButton
             label="Open chat"
@@ -503,6 +548,114 @@ function LiveGraph({
   );
 }
 
+/** One live task: whose it is, where it stands, and its pull request without opening it. */
+function LiveRow({
+  entry,
+  expanded,
+  index,
+  actions,
+  onToggle,
+}: {
+  entry: OverviewTask;
+  expanded: boolean;
+  index: GraphIndex;
+  actions: GraphActions;
+  onToggle: () => void;
+}) {
+  const { environmentId } = actions;
+  const { task, owner } = entry;
+  const title = landmark(task);
+  const paused = isReleasePaused(task);
+  const pr = deliveryPrLink(task);
+  return (
+    <>
+      <View className="flex-row items-center pr-1">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          className="min-h-[52px] min-w-0 flex-1 flex-row items-center gap-2.5 py-2 pl-3.5 active:bg-secondary"
+          {...warmTaskPress(environmentId, task.id)}
+          onPress={onToggle}
+        >
+          <ToneDot tone={liveTone(task)} />
+          <View className="min-w-0 flex-1 gap-0.5">
+            <Text
+              numberOfLines={expanded ? 2 : 1}
+              className="text-sm leading-5 font-t3-medium text-foreground"
+            >
+              {title}
+            </Text>
+            <View className="flex-row items-center gap-1.5">
+              <OwnerBadge compact owner={taskOwner(task, !!owner)} />
+              <Text
+                numberOfLines={1}
+                className={cn(
+                  "min-w-0 shrink text-xs leading-4 tabular-nums",
+                  paused ? toneText.attention : "text-foreground-muted",
+                )}
+              >
+                {[
+                  task.state === "waiting_release"
+                    ? waitLabel(task)
+                    : task.state === "sleeping"
+                      ? "Sleeping"
+                      : (taskTurnLabel(task) ?? phaseLabel(entry.phase)),
+                  owner,
+                  task.project,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </Text>
+            </View>
+            <DeadlinePill task={task} />
+            <TurnsWarning task={task} />
+          </View>
+        </Pressable>
+        {task.state === "sleeping" && !owner && !actions.readOnly ? (
+          <PillButton
+            label="Wake"
+            accessibilityLabel={`Wake ${title}`}
+            disabled={actions.disabled}
+            onPress={() =>
+              void actions.submit({ environmentId, action: "wake_task", taskId: task.id })
+            }
+          />
+        ) : null}
+        {pr ? (
+          <Pressable
+            accessibilityRole="link"
+            accessibilityLabel={`Open pull request${pr.number === null ? "" : ` ${pr.number}`}: ${title}`}
+            className="min-h-[44px] min-w-[44px] flex-row items-center justify-center gap-1 px-2 active:opacity-60"
+            onPress={() => void tryOpenWebLink(pr.url, "pull-request")}
+          >
+            <SymbolView
+              name={PullRequestGlyph.pullRequest}
+              size={13}
+              tintColorClassName="accent-foreground-muted"
+            />
+            {pr.number === null ? null : (
+              <Text className="text-xs tabular-nums text-foreground-muted">{`#${pr.number}`}</Text>
+            )}
+          </Pressable>
+        ) : null}
+        <Pressable
+          accessibilityElementsHidden
+          importantForAccessibility="no"
+          className="min-h-[44px] w-8 items-center justify-center active:opacity-60"
+          onPress={onToggle}
+        >
+          <SymbolView
+            name={expanded ? "chevron.up" : "chevron.down"}
+            size={12}
+            tintColorClassName="accent-foreground-muted"
+          />
+        </Pressable>
+      </View>
+      {expanded ? <LiveGraph entry={entry} index={index} actions={actions} /> : null}
+    </>
+  );
+}
+
 function LiveWork({
   model,
   index,
@@ -516,8 +669,9 @@ function LiveWork({
 }) {
   // Undefined until a person picks. Null once they closed the open one.
   const [chosen, setChosen] = useState<string | null>();
-  const live = [...model.running, ...model.shipping];
-  const shown = live.slice(0, LIVE);
+  const { running, shipping } = model;
+  // Each kind keeps its own room, so a busy Factory never pushes its releases off the screen.
+  const shown = [...running.slice(0, RUNNING), ...shipping.slice(0, SHIPPING)];
   const open =
     chosen === null
       ? null
@@ -530,68 +684,254 @@ function LiveWork({
     ...(model.waiting ? [`${model.waiting} waiting on others`] : []),
     ...(model.parked ? [`${model.parked} parked`] : []),
   ].join(", ");
-  const hidden = live.length - shown.length;
   return (
     <View>
-      <SectionHead title="Running without you" count={live.length} />
+      <SectionHead title="Running without you" count={running.length + shipping.length} />
       <View className={factoryPanel}>
         {shown.map((entry, at) => {
-          const { task } = entry;
-          const expanded = task.id === open;
-          const paused = isReleasePaused(task);
+          const { id } = entry.task;
           return (
-            <View key={task.id} className={at ? "border-t border-border" : undefined}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityState={{ expanded }}
-                className="min-h-[52px] flex-row items-center gap-2.5 px-3.5 py-2 active:bg-secondary"
-                onPress={() => setChosen(expanded ? null : task.id)}
-              >
-                <ToneDot tone={liveTone(task)} />
-                <View className="min-w-0 flex-1">
-                  <Text
-                    numberOfLines={expanded ? 2 : 1}
-                    className="text-sm leading-5 font-t3-medium text-foreground"
-                  >
-                    {landmark(task)}
-                  </Text>
-                  <Text
-                    numberOfLines={1}
-                    className={cn(
-                      "text-xs leading-4 tabular-nums",
-                      paused ? toneText.attention : "text-foreground-muted",
-                    )}
-                  >
-                    {task.state === "waiting_release"
-                      ? waitLabel(task)
-                      : task.state === "sleeping"
-                        ? "Sleeping"
-                        : (taskTurnLabel(task) ?? phaseLabel(entry.phase))}
-                    {task.project ? ` · ${task.project}` : ""}
-                  </Text>
-                </View>
-                <SymbolView
-                  name={expanded ? "chevron.up" : "chevron.down"}
-                  size={12}
-                  tintColorClassName="accent-foreground-muted"
-                />
-              </Pressable>
-              {expanded ? <LiveGraph entry={entry} index={index} actions={actions} /> : null}
+            <View key={id} className={at ? "border-t border-border" : undefined}>
+              <LiveRow
+                entry={entry}
+                expanded={id === open}
+                index={index}
+                actions={actions}
+                onToggle={() => setChosen(id === open ? null : id)}
+              />
             </View>
           );
         })}
-        {live.length ? null : (
+        {shown.length ? null : (
           <PanelNote>No agent is running. Queued work starts by itself as slots open.</PanelNote>
         )}
-        {hidden > 0 ? (
+        {running.length > RUNNING ? (
           <PanelLink
-            label={`${hidden} more running or shipping`}
-            onPress={() => onSlice(model.running.length > LIVE ? "running" : "shipping")}
+            label={`${running.length - RUNNING} more running`}
+            onPress={() => onSlice("running")}
+          />
+        ) : null}
+        {shipping.length > SHIPPING ? (
+          <PanelLink
+            label={`${shipping.length - SHIPPING} more shipping`}
+            onPress={() => onSlice("shipping")}
           />
         ) : null}
         <PanelLink label="Queue" detail={queue} onPress={() => onSlice("queued")} />
       </View>
     </View>
+  );
+}
+
+const providerStatus: Record<
+  FactoryBoardProviderHealth["status"],
+  { readonly label: string; readonly tone: FactoryTone }
+> = {
+  healthy: { label: "Healthy", tone: "neutral" },
+  throttled: { label: "Throttled", tone: "attention" },
+  exhausted: { label: "Quota exhausted", tone: "critical" },
+  paused: { label: "Paused", tone: "neutral" },
+};
+const providerCommandName = { pause: "Pause", resume: "Resume", reset: "Reset" } as const;
+
+/** When a provider's quota comes back. It follows the clock alone. */
+function ResetsIn({ at }: { at: string }) {
+  const now = usePageMinuteMs();
+  const remaining = remainingMs(at, now);
+  if (remaining === null) return null;
+  return (
+    <Text className="text-xs tabular-nums text-foreground-muted">
+      {remaining === 0
+        ? "Reset due"
+        : `Resets in ${deliveryStageElapsed(new Date(now).toISOString(), Date.parse(at))}`}
+    </Text>
+  );
+}
+
+/** Providers the fleet cannot fully use. Every task on one waits for it, so it is said once. */
+function FleetTrouble({
+  providers,
+  actions,
+}: {
+  providers: readonly FactoryBoardProviderHealth[] | undefined;
+  actions: GraphActions;
+}) {
+  const { environmentId } = actions;
+  const troubled = troubledProviders(providers);
+  if (!troubled.length) return null;
+  return (
+    <View
+      accessibilityLabel="Provider quota"
+      className={cn(
+        "overflow-hidden rounded-2xl border bg-card",
+        toneBorder[
+          troubled.some(({ status }) => status === "exhausted") ? "critical" : "attention"
+        ],
+      )}
+    >
+      <View className="gap-0.5 px-3.5 pt-3 pb-2">
+        <Text className="text-sm font-t3-bold text-foreground">Provider quota</Text>
+        <Text className="text-xs text-foreground-muted">
+          {`Work on ${troubled.length === 1 ? "this provider" : "these providers"} waits fleet-wide.`}
+        </Text>
+      </View>
+      {troubled.map(({ providerId, status, resetsAt }) => (
+        <View
+          key={providerId}
+          className="flex-row flex-wrap items-center gap-x-2 border-t border-border py-1 pr-2 pl-3.5"
+        >
+          <View className="min-w-[120px] flex-1 py-1">
+            <Text numberOfLines={1} className="text-sm font-t3-medium text-foreground">
+              {providerId}
+            </Text>
+            <View className="flex-row flex-wrap gap-x-2">
+              <Text className={cn("text-xs font-t3-medium", toneText[providerStatus[status].tone])}>
+                {providerStatus[status].label}
+              </Text>
+              {resetsAt ? <ResetsIn at={resetsAt} /> : null}
+            </View>
+          </View>
+          {actions.readOnly
+            ? null
+            : providerCommands(status).map((providerAction) => (
+                <PillButton
+                  key={providerAction}
+                  label={providerCommandName[providerAction]}
+                  accessibilityLabel={`${providerCommandName[providerAction]} ${providerId}`}
+                  disabled={actions.disabled}
+                  onPress={() =>
+                    void actions.submit({
+                      environmentId,
+                      action: "provider_action",
+                      providerId,
+                      providerAction,
+                    })
+                  }
+                />
+              ))}
+        </View>
+      ))}
+    </View>
+  );
+}
+
+/** One request to step outside the Factory's rules, with everything approving it would run. */
+function OverrideRequest({
+  override,
+  actions,
+}: {
+  override: FactoryFounderOverride;
+  actions: GraphActions;
+}) {
+  const { environmentId } = actions;
+  const { id } = override;
+  const mutations = overrideMutations(override);
+  const answer = (decision: "approve" | "reject") => {
+    if (!id) return;
+    Dialog.confirm({
+      title: decision === "approve" ? "Approve this override?" : "Reject this override?",
+      message: override.reason,
+      confirmText: decision === "approve" ? "Approve" : "Reject",
+      onConfirm: () =>
+        void actions.submit({
+          environmentId,
+          action: "resolve_override",
+          overrideId: id,
+          decision,
+        }),
+    });
+  };
+  return (
+    <View className="gap-3 border-b border-border pb-4">
+      <Text selectable className="text-base font-t3-medium">
+        {override.reason.trim() || "No reason was given."}
+      </Text>
+      {mutations.map(({ verb, fields }, at) => (
+        // oxlint-disable-next-line react/no-array-index-key -- Mutations have no ids, run in this order and may repeat.
+        <View key={at} className="gap-1 rounded-xl bg-secondary p-3">
+          <Text selectable className="text-sm font-t3-bold">
+            {verb}
+          </Text>
+          {fields.map(([name, value]) => (
+            <Text key={name} selectable className="text-sm leading-5">
+              <Text className="text-foreground-muted">{`${name} · `}</Text>
+              {value}
+            </Text>
+          ))}
+        </View>
+      ))}
+      {actions.readOnly || !id ? (
+        <Text className="text-sm text-foreground-muted">
+          {id ? "Read only" : "This request has no id yet, so it cannot be answered from here."}
+        </Text>
+      ) : (
+        <View className="flex-row flex-wrap gap-2">
+          <Button label="Reject" disabled={actions.disabled} onPress={() => answer("reject")} />
+          <Button
+            label="Approve"
+            tone="primary"
+            disabled={actions.disabled || !mutations.length}
+            onPress={() => answer("approve")}
+          />
+        </View>
+      )}
+    </View>
+  );
+}
+
+/** Founder overrides still waiting for an answer, one tap from answering them. */
+function PendingOverrides({
+  overrides,
+  actions,
+}: {
+  overrides: readonly FactoryFounderOverride[];
+  actions: GraphActions;
+}) {
+  const [open, setOpen] = useState(false);
+  if (open && !overrides.length) setOpen(false);
+  if (!overrides.length) return null;
+  return (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        className={cn(
+          "min-h-[48px] flex-row items-center gap-2.5 rounded-2xl border bg-card px-3.5 py-2 active:opacity-60",
+          toneBorder.attention,
+        )}
+        onPress={() => setOpen(true)}
+      >
+        <SymbolView
+          name="exclamationmark.shield"
+          size={16}
+          tintColorClassName="accent-adaptive-amber-700-300"
+        />
+        <View className="min-w-0 flex-1">
+          <Text className={cn("text-sm font-t3-medium", toneText.attention)}>
+            {counted(overrides.length, "founder override")}
+          </Text>
+          <Text numberOfLines={1} className="text-xs text-foreground-muted">
+            {overrides[0]!.reason}
+          </Text>
+        </View>
+        <SymbolView name="chevron.right" size={11} tintColorClassName="accent-foreground-muted" />
+      </Pressable>
+      {open ? (
+        <Sheet title="Founder overrides" onClose={() => setOpen(false)}>
+          <ScrollView
+            contentInsetAdjustmentBehavior="automatic"
+            contentContainerClassName="gap-4 px-5 pt-3 pb-10"
+          >
+            {overrides.map((override, at) => (
+              <OverrideRequest
+                key={override.id ?? `unsaved:${at}`}
+                override={override}
+                actions={actions}
+              />
+            ))}
+          </ScrollView>
+        </Sheet>
+      ) : null}
+    </>
   );
 }
 
@@ -677,8 +1017,7 @@ function Overview({
     focusEnvironment.digest({ environmentId, input: { windowHours } }),
   );
   const chat = useTaskChat(actions);
-  const nowMs = useNowMinuteMs();
-  const model = factoryOverview(index);
+  const model = getCachedOverview(index);
   const stats = factoryStats(data, index);
   const stuck = stats.level === "critical";
   const health = <HealthLine stats={stats} index={index} actions={actions} />;
@@ -693,10 +1032,16 @@ function Overview({
       <View className="gap-3 px-3">
         <Pulse
           model={model}
+          stats={stats}
           digest={report.data}
           windowHours={windowHours}
           onSlice={onSlice}
           onReport={onReport}
+        />
+        <FleetTrouble providers={data.board?.providers} actions={actions} />
+        <PendingOverrides
+          overrides={pendingOverrides(data.board?.founderOverrides)}
+          actions={actions}
         />
         {stuck ? health : null}
         <NeedsYou
@@ -717,7 +1062,6 @@ function Overview({
         <LineupStrip
           actions={actions}
           index={index}
-          nowMs={nowMs}
           onChat={(task) => void chat(task)}
           onPickTask={onLineup}
         />
@@ -791,7 +1135,7 @@ function WorkStrip({
 
 function LiveAgents({ index, actions }: Pick<OverviewProps, "index" | "actions">) {
   const [chosen, setChosen] = useState<string>();
-  const model = factoryOverview(index);
+  const model = getCachedOverview(index);
   const live: readonly OverviewTask[] = [...model.running, ...model.shipping];
   const rows = live.flatMap(({ task: node }) => {
     const task = nodeRun(node);
@@ -825,18 +1169,33 @@ function LiveAgents({ index, actions }: Pick<OverviewProps, "index" | "actions">
 
 /**
  * The Factory's command center: vitals, decisions, the report and live agents on the overview, with
- * a view each for live agents and for the lineup and its history.
+ * a view each for live agents and for the lineup and its history. A view opened once stays mounted,
+ * so coming back to it finds the same rows open at the same place.
  */
 export function FactoryOverview({ page, ...props }: OverviewProps) {
   const { index, actions, refreshing, onRefresh } = props;
-  if (page === "overview") return <Overview {...props} />;
+  const [opened, setOpened] = useState<readonly OverviewProps["page"][]>([page]);
+  if (!opened.includes(page)) setOpened([...opened, page]);
   return (
-    <Page key={page} refreshing={refreshing} onRefresh={onRefresh}>
-      {page === "live" ? (
-        <LiveAgents index={index} actions={actions} />
-      ) : (
-        <FactoryLineupView index={index} actions={actions} />
-      )}
-    </Page>
+    <View className="flex-1">
+      {opened.map((name) => (
+        <FactoryLayer key={name} overlay visible={name === page}>
+          {name === "overview" ? (
+            <Overview {...props} />
+          ) : name === "live" ? (
+            <Page refreshing={refreshing} onRefresh={onRefresh}>
+              <LiveAgents index={index} actions={actions} />
+            </Page>
+          ) : (
+            <FactoryLineupView
+              index={index}
+              actions={actions}
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+            />
+          )}
+        </FactoryLayer>
+      ))}
+    </View>
   );
 }

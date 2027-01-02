@@ -20,7 +20,11 @@ import {
   taskRosterKey,
   threadRosterKey,
 } from "@t3tools/client-runtime/state/focus";
-import { needsTaskDetail, type Task } from "@t3tools/client-runtime/state/task-graph";
+import {
+  mergeTaskDetail,
+  needsTaskDetail,
+  type Task,
+} from "@t3tools/client-runtime/state/task-graph";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { FactoryGraphResponse } from "@t3tools/contracts/factory";
@@ -98,10 +102,11 @@ export function useThreadFactoryTask(threadRef: ScopedThreadRef) {
         })
       : null,
   );
-  const node = detail.data?.node ?? summary;
+  const full = detail.data?.node;
+  const node = full && summary ? mergeTaskDetail(summary, full) : (full ?? summary);
   const latest = entry?.task ?? node?.factoryTask ?? node;
   // The board's copy is the newest, but a long history leaves its earlier turns out.
-  const turns = detail.data?.node.turns;
+  const turns = node?.turns;
   const task =
     latest && turns && turns.length > (latest.turns?.length ?? 0) ? { ...latest, turns } : latest;
   const connected = !!nodeId || !!(thread && isFactoryThread(thread, servers));

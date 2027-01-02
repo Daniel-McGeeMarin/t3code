@@ -1,6 +1,17 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fork-specific Factory copy stays in English.
 import { useAtomValue } from "@effect/atom-react";
-import { threadActions, focusTime } from "@t3tools/client-runtime/state/focus";
+import { useNavigation } from "@react-navigation/native";
+import {
+  canInterruptWait,
+  nonPrimaryWorkChatNotice,
+} from "@t3tools/client-runtime/state/factory-board";
+import { taskStopKey } from "@t3tools/client-runtime/state/factory-overview";
+import { focusTime, pendingDecisions, threadActions } from "@t3tools/client-runtime/state/focus";
+import { useChatFactoryRun } from "./FactoryChatNotice";
+import { FactoryDecisionCard } from "./FactoryDecisionCard";
+import type { FactoryRun, LocatedRun } from "./factoryRun";
 import { TaskMarkdown } from "./TaskMarkdown";
+import { useFactoryAction } from "./useFactoryAction";
 import { useThreadDecision } from "./useThreadDecision";
 import type { FocusItem } from "@t3tools/contracts/factory";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -13,6 +24,7 @@ import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { cn } from "../../lib/cn";
 import { focusEnvironment } from "../../state/focus";
+import { warmWarRoom } from "../../state/threadPrefetch";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   getComposerDraftSnapshot,
@@ -20,9 +32,23 @@ import {
   useComposerDraft,
 } from "../../state/use-composer-drafts";
 
+/** What a message typed below does to a task no agent is working. Null while that is obvious. */
+function replyGuidance(task: FactoryRun): string | null {
+  if (canInterruptWait(task))
+    return task.waitOnTasks?.length
+      ? "Type below to start a new leased Factory turn (linked tasks keep running)."
+      : "Type below to start a new leased emergency turn (supersedes unmerged PR wait).";
+  if (task.state === "waiting_release")
+    return "Shipping continues while you chat (Q&A only; release stays active).";
+  if (task.state === "done" || task.state === "parked")
+    return "Type below to continue in a new Factory turn.";
+  return null;
+}
+
 /**
- * The bar above the composer. It appears only for a decision that waits on the user or for a
- * Customer Watch brief; the task's Factory link lives in the thread header.
+ * The bar above the composer. It appears for a question that waits on the user, for a Customer
+ * Watch brief, and to say what a reply does to a Factory task that is waiting or finished. The
+ * task's Factory link lives in the thread header.
  */
 export function ThreadTaskActions({
   thread,
@@ -38,14 +64,31 @@ export function ThreadTaskActions({
   const servers = useAtomValue(focusEnvironment.servers);
   const [selected, setSelected] = useState<string | null>(null);
   const { current, pages, index, incident, watch } = threadActions(servers, thread, selected);
+  const run = useChatFactoryRun(thread);
+  const stopped = run?.task.state === "waiting_human" ? run : null;
+  // A question without answers to pick is answered in the composer.
+  const request =
+    current ??
+    (stopped
+      ? undefined
+      : pendingDecisions(servers, thread.environmentId, thread.threadId).find(
+          ({ item }) =>
+            (item.kind === "needs_human" || item.kind === "decision") && !item.options.length,
+        ));
+  // A reply in a review or an outdated chat does not continue the task, and its notice says so.
+  const guidance =
+    run && canOperate && !nonPrimaryWorkChatNotice(run.task, run.environmentId, thread)
+      ? replyGuidance(run.task)
+      : null;
   const brief = watch?.brief;
-  if (!current && !brief) return null;
+  if (!request && !brief && !stopped && !guidance) return null;
   return (
     <View className="items-start rounded-3xl bg-secondary/70 px-1">
       {watch && brief ? (
         <WatchBrief
           key={watch.generation}
           brief={brief}
+          incident={watch.generation}
           // A resolved incident keeps its brief one tap away, never open over the composer.
           initiallyOpen={
             (watch.verdict !== "resolved" && watch.verdict !== "false_alarm") ||
@@ -53,12 +96,15 @@ export function ThreadTaskActions({
           }
         />
       ) : null}
-      {current ? (
+      {stopped ? (
+        <FactoryStop key={taskStopKey(stopped.task)} run={stopped} canOperate={canOperate} />
+      ) : null}
+      {request ? (
         <Decision
-          key={current.item.id + ":" + current.item.revision}
-          item={current.item}
+          key={request.item.id + ":" + request.item.revision}
+          item={request.item}
           incident={incident}
-          enabled={canOperate && current.fresh}
+          enabled={canOperate && request.fresh}
           draftKey={draftKey}
           next={
             pages.length > 1 ? (
@@ -81,28 +127,104 @@ export function ThreadTaskActions({
           }
         />
       ) : null}
+      {guidance ? (
+        <Text className="px-2.5 py-2 text-xs leading-4 text-foreground-muted">{guidance}</Text>
+      ) : null}
     </View>
   );
 }
 
-function WatchBrief({ brief, initiallyOpen }: { brief: string; initiallyOpen: boolean }) {
-  const gt = useGT();
-  const [open, setOpen] = useState(initiallyOpen);
+/** The question a Factory task stopped on. It rests as one line and opens into the answer card. */
+function FactoryStop({ run, canOperate }: { run: LocatedRun; canOperate: boolean }) {
+  const [open, setOpen] = useState(false);
+  const action = useFactoryAction(run.environmentId);
+  const readOnly = !canOperate || action.readOnly;
+  const question = run.task.humanQuestion?.trim() || "The agent is waiting on your answer.";
   return (
     <View className="self-stretch px-2">
       <Pressable
         accessibilityRole="button"
+        accessibilityLabel={`Needs you: ${question}`}
         accessibilityState={{ expanded: open }}
         onPress={() => setOpen(!open)}
-        className="min-h-[44px] flex-row items-center gap-2"
+        className="min-h-[44px] flex-row items-center gap-2 active:opacity-60"
       >
         <SymbolView
           name={open ? "chevron.down" : "chevron.right"}
           size={13}
           tintColorClassName="accent-foreground-muted"
         />
-        <Text className="text-sm font-t3-medium text-foreground">{gt`War Room`}</Text>
+        <Text
+          numberOfLines={open ? 1 : 2}
+          className="min-w-0 flex-1 text-sm font-t3-medium text-foreground"
+        >
+          {open ? "Needs you" : question}
+        </Text>
       </Pressable>
+      {open ? (
+        <ScrollView className="max-h-72" nestedScrollEnabled keyboardShouldPersistTaps="handled">
+          <FactoryDecisionCard
+            {...run}
+            readOnly={readOnly}
+            busy={action.busy}
+            submit={action.submit}
+          />
+        </ScrollView>
+      ) : null}
+      {readOnly ? null : (
+        <Text className="px-0.5 pt-1 pb-2 text-xs leading-4 text-foreground-muted">
+          {open
+            ? "Answer here or in the chat below. Either one starts the next turn."
+            : "Tap to answer, or reply below. Either one starts the next turn."}
+        </Text>
+      )}
+    </View>
+  );
+}
+
+function WatchBrief({
+  brief,
+  incident,
+  initiallyOpen,
+}: {
+  brief: string;
+  incident: string;
+  initiallyOpen: boolean;
+}) {
+  const gt = useGT();
+  const navigation = useNavigation();
+  const [open, setOpen] = useState(initiallyOpen);
+  return (
+    <View className="self-stretch px-2">
+      <View className="flex-row items-center">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: open }}
+          onPress={() => setOpen(!open)}
+          className="min-h-[44px] min-w-0 flex-1 flex-row items-center gap-2"
+        >
+          <SymbolView
+            name={open ? "chevron.down" : "chevron.right"}
+            size={13}
+            tintColorClassName="accent-foreground-muted"
+          />
+          <Text className="text-sm font-t3-medium text-foreground">{gt`War Room`}</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Open the War Room`}
+          className="min-h-[44px] flex-row items-center gap-1.5 px-2 active:opacity-60"
+          onPressIn={warmWarRoom}
+          onPress={() => navigation.navigate("CustomerWatch", { incident })}
+        >
+          <SymbolView
+            name="exclamationmark.shield"
+            size={14}
+            tintColorClassName="accent-foreground"
+          />
+          <Text className="text-[13px] font-t3-medium text-foreground">Open</Text>
+        </Pressable>
+      </View>
       {open ? (
         <ScrollView className="max-h-40" nestedScrollEnabled>
           <TaskMarkdown text={brief} />
@@ -310,6 +432,11 @@ function Decision({
           {error ? <Text className="text-xs text-danger-foreground">{error}</Text> : null}
         </Animated.View>
       ) : null}
+      {options.length || !enabled ? null : (
+        <Text className="px-2.5 pb-2 text-xs leading-4 text-foreground-muted">
+          Reply below to answer.
+        </Text>
+      )}
     </>
   );
 }
